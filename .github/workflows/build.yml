@@ -32,6 +32,7 @@ jobs:
           echo "LLVM_HASH=$LLVM_HASH" >> "$GITHUB_ENV"
 
       - name: Cache CoreCompilerSupportLibs
+        id: cache-corecompiler
         uses: actions/cache@v4
         with:
           path: |
@@ -44,6 +45,19 @@ jobs:
         run: |
           set -e
           brew install ldid dpkg libarchive pkgconf cmake openssl ninja
+
+      - name: Fetch LLVM-On-iOS Sources (with retry)
+        if: steps.cache-corecompiler.outputs.cache-hit != 'true'
+        run: |
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          for i in 1 2 3; do
+            if (cd LLVM-On-iOS && make swift); then
+              break
+            fi
+            echo "Retrying LLVM-On-iOS fetch ($i/3)..."
+            sleep 10
+          done
 
       - name: Build Nyxian
         timeout-minutes: 1200
