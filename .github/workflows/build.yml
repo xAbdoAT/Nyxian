@@ -1,0 +1,58 @@
+name: Build iOS App
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+    branches:
+      - '**'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and Package
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Extract version and submodule hash
+        run: |
+          VERSION=$(awk -F'=' '/^[[:space:]]*VERSION[[:space:]]*=/ {gsub(/[[:space:]]/,"",$2); print $2; exit}' Config.xcconfig)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          LLVM_HASH=$(git submodule status LLVM-On-iOS | awk '{print $1}' | tr -d '+-')
+          echo "LLVM_HASH=$LLVM_HASH" >> "$GITHUB_ENV"
+
+      - name: Cache CoreCompilerSupportLibs
+        uses: actions/cache@v4
+        with:
+          path: |
+            Frameworks/CoreCompiler/CoreCompilerSupportLibs
+            LLVM-On-iOS/CoreCompilerSupportLibs
+            LLVM-On-iOS/LLVM.xcframework
+          key: ${{ runner.os }}-corecompiler-${{ env.LLVM_HASH }}-${{ hashFiles('.gitmodules') }}
+
+      - name: Install Dependencies
+        run: |
+          set -e
+          brew install ldid dpkg libarchive pkgconf cmake openssl ninja
+
+      - name: Build Nyxian
+        timeout-minutes: 1200
+        run: |
+          set -e
+          CHECK_DEPS=0 make all
+
+      - name: Upload Nyxian
+        uses: actions/upload-artifact@v7
+        with:
+          path: Nyxian.ipa
+          archive: false
