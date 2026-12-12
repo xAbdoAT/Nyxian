@@ -54,7 +54,11 @@ func validateBootSigningSnapshot(_ identity: BootSigningIdentity) throws {
 
 func requireBootSigning(showSetup: @escaping (BootSigningImportController) -> Void, completion: @escaping () -> Void) {
     DispatchQueue.global(qos: .userInitiated).async {
-        if NXTrollStoreSupport.isTrollStoreAvailable() {
+        let containerPath = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
+        let markerPath = (containerPath as NSString).appendingPathComponent("_TrollStore")
+        let bundledHelper = (Bundle.main.bundlePath as NSString).appendingPathComponent("trollstorehelper")
+        if FileManager.default.fileExists(atPath: markerPath) &&
+            (FileManager.default.fileExists(atPath: bundledHelper) || FileManager.default.fileExists(atPath: "/Applications/TrollStore.app/trollstorehelper")) {
             DispatchQueue.main.async {
                 completion()
             }
