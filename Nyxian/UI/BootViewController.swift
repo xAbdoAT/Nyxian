@@ -1051,6 +1051,8 @@ private func loadSlot(loadSuperslotForcefully: Bool) -> SlotLoadResult {
     return .loaded(name: name, main: main, didAppear: didAppear, createWindow: createWindow)
 }
 
+private var activeSettingsSigningImporter: BootSigningImportController? = nil
+
 private func bootConfigItems() -> [NXRecoveryItem] {
     func reload(_ c: NXRecoveryViewController) {
         c.recoveryItems = bootConfigItems()
@@ -1082,6 +1084,21 @@ private func bootConfigItems() -> [NXRecoveryItem] {
         if let c, let entitlements { recoveryShowEntitlements(c, settingsItem: entitlements) }
     }
     items.append(entitlements)
+    items.append(NXRecoveryItem(title: "Signing Certificate…") { c in
+        guard let c else { return }
+        activeSettingsSigningImporter = BootSigningImportController(
+            recoveryController: c,
+            onCancel: {
+                activeSettingsSigningImporter = nil
+                recoveryShowBootConfig(recoveryController: c)
+            },
+            completion: {
+                activeSettingsSigningImporter = nil
+                c.recoveryLog("Signing certificate updated.")
+                recoveryShowBootConfig(recoveryController: c)
+            }
+        )
+    })
     items.append(NXRecoveryItem(title: "Import Recovery Theme…") { c in c?.importRecoveryTheme() })
     items.append(NXRecoveryItem(title: "Use Stock Recovery Theme") { c in c?.useStockRecoveryTheme() })
     items.append(NXRecoveryItem(title: "Restore Defaults") { c in

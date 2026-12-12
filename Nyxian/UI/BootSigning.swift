@@ -80,8 +80,9 @@ func requireBootSigning(showSetup: @escaping (BootSigningImportController) -> Vo
 }
 
 final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
-    let recoveryController = NXRecoveryViewController()
+    let recoveryController: NXRecoveryViewController
     private let imported: () -> Void
+    private let onCancel: (() -> Void)?
     private var selected: Data?
     private var selectedName = "Choose Certificate"
     private var password = ""
@@ -91,7 +92,9 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
         recoveryController.view as! NXRecoverySurface
     }
     
-    init(completion: @escaping () -> Void) {
+    init(recoveryController: NXRecoveryViewController = NXRecoveryViewController(), onCancel: (() -> Void)? = nil, completion: @escaping () -> Void) {
+        self.recoveryController = recoveryController
+        self.onCancel = onCancel
         self.imported = completion
         super.init()
         canvas.onPasswordChanged = { [weak self] value in
@@ -118,7 +121,16 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
         choose.enabled = !working
         input.enabled = !working
         submit.enabled = !working && selected != nil
-        recoveryController.enterRecovery(withHeader: "Signing Certificate", instructions: message, footer: nil, items: [choose, input, submit], onSelect: nil, onMove: nil)
+        var items: [NXRecoveryItem] = [choose, input, submit]
+        if let onCancel = self.onCancel {
+            let back: NXRecoveryItem = NXRecoveryItem(title: "Back") { [weak self] _ in
+                self?.recoveryController.view.endEditing(true)
+                onCancel()
+            }
+            back.enabled = !working
+            items.append(back)
+        }
+        recoveryController.enterRecovery(withHeader: "Signing Certificate", instructions: message, footer: nil, items: items, onSelect: nil, onMove: nil)
         canvas.showCertificatePassword(password)
     }
     
