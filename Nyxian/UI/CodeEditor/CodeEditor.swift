@@ -384,18 +384,9 @@ class CodeEditorViewController: UIViewController, NXDocumentDelegate {
                   let text = alert?.textFields?.first?.text,
                   let line = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
                   line > 0 else { return }
-            self.scrollToLine(line - 1, column: 0, flash: true)
+            self.goto(location: MDKSourceLocationMake(CFIndex(line), 1))
         })
         present(alert, animated: true)
-    }
-
-    override var keyCommands: [UIKeyCommand]? {
-        var cmds = super.keyCommands ?? []
-        cmds.append(UIKeyCommand(title: "Find", action: #selector(keyCommandFind), input: "f", modifierFlags: .command))
-        cmds.append(UIKeyCommand(title: "Find and Replace", action: #selector(keyCommandFindReplace), input: "f", modifierFlags: [.command, .alternate]))
-        cmds.append(UIKeyCommand(title: "Format Document", action: #selector(keyCommandFormatDocument), input: "i", modifierFlags: .command))
-        cmds.append(UIKeyCommand(title: "Go to Line", action: #selector(keyCommandGoToLine), input: "l", modifierFlags: .command))
-        return cmds
     }
 
     func formatDocument() {
@@ -808,6 +799,22 @@ class CodeEditorViewController: UIViewController, NXDocumentDelegate {
             UIKeyCommand(title: "Save File",
                          action: #selector(saveText),
                          input: "S",
+                         modifierFlags: .command),
+            UIKeyCommand(title: "Find",
+                         action: #selector(keyCommandFind),
+                         input: "f",
+                         modifierFlags: .command),
+            UIKeyCommand(title: "Find and Replace",
+                         action: #selector(keyCommandFindReplace),
+                         input: "f",
+                         modifierFlags: [.command, .alternate]),
+            UIKeyCommand(title: "Format Document",
+                         action: #selector(keyCommandFormatDocument),
+                         input: "i",
+                         modifierFlags: .command),
+            UIKeyCommand(title: "Go to Line",
+                         action: #selector(keyCommandGoToLine),
+                         input: "l",
                          modifierFlags: .command)
         ]
     }
