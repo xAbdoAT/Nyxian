@@ -821,26 +821,36 @@ private func isTrollStoreModeActive() -> Bool {
     return UserDefaults.standard.object(forKey: "LDEUseTrollStoreInstall") as? Bool ?? true
 }
 
-private func ldidSignMachOAtPath(_ path: String) throws {
-    let ldidPath = (Bundle.main.bundlePath as NSString).appendingPathComponent("ldid")
-    guard FileManager.default.fileExists(atPath: ldidPath) else {
-        throw romError("Bundled ldid missing for TrollStore ROM signing")
-    }
-    chmod(ldidPath, 0o755)
+private func runBootTool(_ toolPath: String, args: [String], toolName: String, targetPath: String) throws {
+    chmod(toolPath, 0o755)
     var pid: pid_t = 0
-    let args = [ldidPath, "-S", path]
     var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
     cArgs.append(nil)
     defer { cArgs.forEach { if let p = $0 { free(p) } } }
-    let spawnRet = posix_spawn(&pid, ldidPath, nil, nil, &cArgs, nil)
+    let tmpEnv = "TMPDIR=\(NSTemporaryDirectory())"
+    var cEnv: [UnsafeMutablePointer<CChar>?] = [strdup(tmpEnv), nil]
+    defer { cEnv.forEach { if let p = $0 { free(p) } } }
+    let spawnRet = posix_spawn(&pid, toolPath, nil, nil, &cArgs, &cEnv)
     guard spawnRet == 0 else {
-        throw romError("Failed to spawn ldid (\(spawnRet))")
+        throw romError("Failed to spawn \(toolName) (\(spawnRet))")
     }
     var status: Int32 = 0
     _ = waitpid(pid, &status, 0)
     let exitCode = (status >> 8) & 0xff
     guard exitCode == 0 else {
-        throw romError("ldid failed with exit code \(exitCode) for \(path)")
+        throw romError("\(toolName) failed with exit code \(exitCode) for \(targetPath)")
+    }
+}
+
+private func ldidSignMachOAtPath(_ path: String) throws {
+    let ldidPath = (Bundle.main.bundlePath as NSString).appendingPathComponent("ldid")
+    guard FileManager.default.fileExists(atPath: ldidPath) else {
+        throw romError("Bundled ldid missing for TrollStore ROM signing")
+    }
+    try runBootTool(ldidPath, args: [ldidPath, "-S", path], toolName: "ldid", targetPath: path)
+    let ctBypassPath = (Bundle.main.bundlePath as NSString).appendingPathComponent("ct_bypass")
+    if FileManager.default.fileExists(atPath: ctBypassPath) {
+        try runBootTool(ctBypassPath, args: [ctBypassPath, "-i", path, "-r"], toolName: "ct_bypass", targetPath: path)
     }
 }
 

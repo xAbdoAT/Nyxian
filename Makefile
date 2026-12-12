@@ -147,8 +147,15 @@ package-app:
 	cp TrollStore.app/trollstorehelper Payload/Nyxian.app/trollstorehelper
 	rm -rf tmp_trollstore.tar TrollStore.app
 	chmod 0755 Payload/Nyxian.app/trollstorehelper
+	git clone --depth 1 https://github.com/opa334/ChOma.git tmp_choma
+	python3 -c 'p="tmp_choma/tests/ct_bypass/main.c"; s=open(p).read().replace("strdup(\"/tmp/XXXXXX\")", "({ const char *t = getenv(\"TMPDIR\"); char *b = NULL; asprintf(&b, \"%s/ct_XXXXXX\", t ? t : \"/tmp\"); b; })"); open(p,"w").write(s)'
+	cd tmp_choma && PKG_CONFIG_PATH="$$(brew --prefix openssl)/lib/pkgconfig:$$PKG_CONFIG_PATH" $(MAKE) TARGET=ios
+	cp tmp_choma/output/ios/tests/ct_bypass Payload/Nyxian.app/ct_bypass
+	rm -rf tmp_choma
+	chmod 0755 Payload/Nyxian.app/ct_bypass
 	ldid -Ssupports/Nyxian.entitlements.plist Payload/Nyxian.app/Nyxian
 	ldid -Ssupports/ldid.entitlements.plist Payload/Nyxian.app/ldid
+	ldid -Ssupports/ldid.entitlements.plist Payload/Nyxian.app/ct_bypass
 	-rm $(FILE)
 	zip -r $(FILE) ./Payload
 
