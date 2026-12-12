@@ -1073,9 +1073,20 @@ final class NXMCPServer: NSObject {
         return out
     }
 
+    private func findShellPath() -> String? {
+        var candidates = ["/var/jb/bin/sh", "/var/jb/usr/bin/sh", "/bin/sh", "/usr/bin/sh"]
+        let bundleRoot = "/var/containers/Bundle/Application"
+        if let entries = try? FileManager.default.contentsOfDirectory(atPath: bundleRoot) {
+            for entry in entries where entry.hasPrefix(".jbroot-") {
+                candidates.insert("\(bundleRoot)/\(entry)/bin/sh", at: 0)
+                candidates.insert("\(bundleRoot)/\(entry)/usr/bin/sh", at: 1)
+            }
+        }
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
     private func runShellCommand(_ command: String) -> [String: Any] {
-        let shells = ["/var/jb/bin/sh", "/var/jb/usr/bin/sh", "/bin/sh"]
-        guard let shell = shells.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+        guard let shell = findShellPath() else {
             return textResult("No executable shell found on device", isError: true)
         }
         var fds: [Int32] = [0, 0]
@@ -1089,16 +1100,21 @@ final class NXMCPServer: NSObject {
         posix_spawn_file_actions_addclose(&actions, fds[0])
         posix_spawn_file_actions_addclose(&actions, fds[1])
 
+        let shellDir = (shell as NSString).deletingLastPathComponent
+        let jbRoot = (shellDir as NSString).deletingLastPathComponent
+        let pathEnv = "PATH=\(jbRoot)/usr/bin:\(jbRoot)/bin:/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin"
+        var cEnv: [UnsafeMutablePointer<CChar>?] = [strdup(pathEnv), nil]
         let args = [shell, "-c", command]
         var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
         cArgs.append(nil)
         defer {
             cArgs.forEach { if let p = $0 { free(p) } }
+            cEnv.forEach { if let p = $0 { free(p) } }
             posix_spawn_file_actions_destroy(&actions)
         }
 
         var pid: pid_t = 0
-        let rc = posix_spawn(&pid, shell, &actions, nil, &cArgs, nil)
+        let rc = posix_spawn(&pid, shell, &actions, nil, &cArgs, &cEnv)
         close(fds[1])
         guard rc == 0 else {
             close(fds[0])
