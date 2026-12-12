@@ -102,6 +102,7 @@
     
     self.progressLayer.strokeEnd = clamped;
     [self.progressLayer addAnimation:animation forKey:@"strokeEndAnim"];
+    [XCButton refreshPercent];
 }
 
 - (void)resetProgress
@@ -111,6 +112,7 @@
     self.progressLayer.strokeEnd = 0.0;
     [CATransaction commit];
     self.progress = 0.0;
+    [XCButton refreshPercent];
 }
 
 - (void)startSpinningWithArcFraction:(CGFloat)fraction duration:(CFTimeInterval)duration
@@ -144,6 +146,7 @@
     rotation.removedOnCompletion = NO;
     rotation.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
     [self.progressLayer addAnimation:rotation forKey:@"spinRotation"];
+    [XCButton refreshPercent];
 }
 
 - (void)startSpinning
@@ -180,6 +183,46 @@
     }
 
     [self.progressLayer removeAnimationForKey:@"spinRotation"];
+    [XCButton refreshPercent];
+}
+
+@end
+
+@interface ForkBuildPercentView : UIView
+@property (nonatomic,strong) UILabel *label;
+@end
+
+@implementation ForkBuildPercentView
+
+- (instancetype)initWithFrame:(CGRect)frame
+{
+    self = [super initWithFrame:frame];
+    self.userInteractionEnabled = NO;
+    self.isAccessibilityElement = YES;
+    self.accessibilityTraits = UIAccessibilityTraitUpdatesFrequently | UIAccessibilityTraitStaticText;
+    self.backgroundColor = UIColor.tertiarySystemFillColor;
+    self.layer.cornerRadius = 11;
+    self.layer.cornerCurve = kCACornerCurveContinuous;
+    self.label = [[UILabel alloc] init];
+    self.label.font = [UIFont monospacedDigitSystemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.label.textColor = UIColor.labelColor;
+    self.label.textAlignment = NSTextAlignmentCenter;
+    self.label.adjustsFontSizeToFitWidth = YES;
+    self.label.minimumScaleFactor = 0.7;
+    self.label.text = @"0 %";
+    self.label.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:self.label];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.label.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:6],
+        [self.label.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-6],
+        [self.label.centerYAnchor constraintEqualToAnchor:self.centerYAnchor]
+    ]];
+    return self;
+}
+
+- (CGSize)intrinsicContentSize
+{
+    return CGSizeMake(68, 24);
 }
 
 @end
@@ -392,6 +435,35 @@
 - (CGSize)intrinsicContentSize
 {
     return CGSizeMake(35, 35);
+}
+
++ (ForkBuildPercentView *)sharedPercentView
+{
+    static ForkBuildPercentView *percentSingleton = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        percentSingleton = [[ForkBuildPercentView alloc] initWithFrame:CGRectMake(0, 0, 68, 24)];
+    });
+    return percentSingleton;
+}
+
++ (UIView *)percentView
+{
+    return [self sharedPercentView];
+}
+
++ (void)refreshPercent
+{
+    dispatch_async(dispatch_get_main_queue(), ^{
+        ProgressCircleView *pv = [self shared].XCProgressView;
+        ForkBuildPercentView *view = [self sharedPercentView];
+        if([pv.progressLayer animationForKey:@"spinRotation"] != nil) {
+            view.label.text = @"Installing";
+        } else {
+            int pct = (int)llround(MAX(0.0, MIN(1.0, pv.progressLayer.strokeEnd)) * 100.0);
+            view.label.text = [NSString stringWithFormat:@"%d %%", pct];
+        }
+    });
 }
 
 @end

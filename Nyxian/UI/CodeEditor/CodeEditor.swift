@@ -199,6 +199,7 @@ class CodeEditorViewController: UIViewController, NXDocumentDelegate {
             }
         }
         self.textView.isEditable = !self.isReadOnly
+        self.textView.isFindInteractionEnabled = true
         
         func loadLanguage(language: UnsafePointer<TSLanguage>, highlightsURL: [URL]) {
             func combinedQuery(fromFilesAt fileURLs: [URL]) -> TreeSitterLanguage.Query? {
@@ -350,6 +351,102 @@ class CodeEditorViewController: UIViewController, NXDocumentDelegate {
             let clampedOffsetY = max(min(targetOffsetY, maxOffsetY), -inset.top)
 
             self.textView.setContentOffset(CGPoint(x: self.textView.contentOffset.x, y: clampedOffsetY), animated: true)
+        }
+    }
+
+    private func presentFindNavigator(showingReplace: Bool) {
+        textView.isFindInteractionEnabled = true
+        textView.becomeFirstResponder()
+        textView.findInteraction?.presentFindNavigator(showingReplace: showingReplace)
+    }
+
+    @objc private func keyCommandFind() {
+        presentFindNavigator(showingReplace: false)
+    }
+
+    @objc private func keyCommandFindReplace() {
+        presentFindNavigator(showingReplace: true)
+    }
+
+    @objc private func keyCommandFormatDocument() {
+        formatDocument()
+    }
+
+    @objc private func keyCommandGoToLine() {
+        let alert = UIAlertController(title: "Go to Line", message: nil, preferredStyle: .alert)
+        alert.addTextField { tf in
+            tf.placeholder = "Line number"
+            tf.keyboardType = .numberPad
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Go", style: .default) { [weak self, weak alert] _ in
+            guard let self,
+                  let text = alert?.textFields?.first?.text,
+                  let line = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  line > 0 else { return }
+            self.scrollToLine(line - 1, column: 0, flash: true)
+        })
+        present(alert, animated: true)
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        var cmds = super.keyCommands ?? []
+        cmds.append(UIKeyCommand(title: "Find", action: #selector(keyCommandFind), input: "f", modifierFlags: .command))
+        cmds.append(UIKeyCommand(title: "Find and Replace", action: #selector(keyCommandFindReplace), input: "f", modifierFlags: [.command, .alternate]))
+        cmds.append(UIKeyCommand(title: "Format Document", action: #selector(keyCommandFormatDocument), input: "i", modifierFlags: .command))
+        cmds.append(UIKeyCommand(title: "Go to Line", action: #selector(keyCommandGoToLine), input: "l", modifierFlags: .command))
+        return cmds
+    }
+
+    func formatDocument() {
+        guard !isReadOnly else { return }
+        let source = textView.text ?? ""
+        guard !source.isEmpty else { return }
+
+        let indentUnit = "\t"
+        var depth = 0
+        var outLines: [String] = []
+        let lines = source.components(separatedBy: "\n")
+        outLines.reserveCapacity(lines.count)
+
+        for rawLine in lines {
+            let trimmed = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r"))
+            if trimmed.isEmpty {
+                outLines.append("")
+                continue
+            }
+            var leadingClosers = 0
+            for ch in trimmed {
+                if ch == "}" || ch == "]" || ch == ")" {
+                    leadingClosers += 1
+                } else {
+                    break
+                }
+            }
+            let effectiveDepth = max(0, depth - leadingClosers)
+            outLines.append(String(repeating: indentUnit, count: effectiveDepth) + trimmed)
+
+            var inString = false
+            var escaped = false
+            var lineDelta = 0
+            for ch in trimmed {
+                if escaped { escaped = false; continue }
+                if ch == "\\" && inString { escaped = true; continue }
+                if ch == "\"" { inString.toggle(); continue }
+                if !inString {
+                    if ch == "{" { lineDelta += 1 }
+                    else if ch == "}" { lineDelta -= 1 }
+                }
+            }
+            depth = max(0, depth + lineDelta)
+        }
+
+        let formatted = outLines.joined(separator: "\n")
+        guard formatted != source else { return }
+        if let start = textView.beginningOfDocument as UITextPosition?,
+           let end = textView.endOfDocument as UITextPosition?,
+           let fullRange = textView.textRange(from: start, to: end) {
+            textView.replace(fullRange, withText: formatted)
         }
     }
 
@@ -516,6 +613,15 @@ class CodeEditorViewController: UIViewController, NXDocumentDelegate {
             items.append(spawnSeparator())
         }
         
+        let findBarButton = UIBarButtonItem(customView: SymbolButton(symbolName: "magnifyingglass", width: 32.0) { [weak self] in
+            self?.presentFindNavigator(showingReplace: false)
+        })
+        let formatBarButton = UIBarButtonItem(customView: SymbolButton(symbolName: "text.alignleft", width: 32.0) { [weak self] in
+            self?.formatDocument()
+        })
+
+        items.append(findBarButton)
+        items.append(formatBarButton)
         items.append(hideBarButton)
         
         if #available(iOS 26.0, *) {

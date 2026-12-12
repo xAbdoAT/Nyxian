@@ -160,10 +160,14 @@ class FileListViewController: NXUITableViewController, UIDocumentPickerDelegate 
             let deleteButton = UIBarButtonItem(title: "Delete", style: .plain, target: self, action: #selector(deleteSelected))
             deleteButton.tintColor = .systemRed
             let copyButton = UIBarButtonItem(title: "Copy", style: .plain, target: self, action: #selector(copySelected))
+            let pasteButton = UIBarButtonItem(title: "Paste", style: .plain, target: self, action: #selector(pasteSelected))
+            pasteButton.isEnabled = !PasteBoardServices.paths.isEmpty
             let shareButton = UIBarButtonItem(title: "Share", style: .plain, target: self, action: #selector(shareSelected))
+            let selectAllTitle = (selectedPaths.count == entries.count && !entries.isEmpty) ? "None" : "All"
+            let selectAllButton = UIBarButtonItem(title: selectAllTitle, style: .plain, target: self, action: #selector(toggleSelectAll))
             let spacer = UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil)
             
-            setToolbarItems([deleteButton, spacer, copyButton, spacer, shareButton], animated: true)
+            setToolbarItems([deleteButton, spacer, copyButton, spacer, pasteButton, spacer, shareButton, spacer, selectAllButton], animated: true)
             navigationController?.setToolbarHidden(false, animated: true)
             tabBarController?.tabBar.isHidden = true
             
@@ -241,6 +245,32 @@ class FileListViewController: NXUITableViewController, UIDocumentPickerDelegate 
     @objc func copySelected() {
         PasteBoardServices.copy(mode: .copy, paths:selectedPaths)
         toggleSelectionMode()
+    }
+
+    @objc func pasteSelected() {
+        PasteBoardServices.paste(path: self.path) { [weak self] _ in
+            DispatchQueue.main.async {
+                self?.performRefresh()
+            }
+        }
+        toggleSelectionMode()
+    }
+
+    @objc func toggleSelectAll() {
+        if selectedPaths.count == entries.count {
+            selectedPaths.removeAll()
+            for row in 0..<entries.count {
+                tableView.deselectRow(at: IndexPath(row: row, section: 0), animated: false)
+            }
+        } else {
+            selectedPaths = Set(entries.map { $0.path })
+            for row in 0..<entries.count {
+                tableView.selectRow(at: IndexPath(row: row, section: 0), animated: false, scrollPosition: .none)
+            }
+        }
+        if let items = toolbarItems, let last = items.last {
+            last.title = (selectedPaths.count == entries.count && !entries.isEmpty) ? "None" : "All"
+        }
     }
 
     func createEntry(mode: FileListEntry.FileListEntryType) {
@@ -325,6 +355,20 @@ class FileListViewController: NXUITableViewController, UIDocumentPickerDelegate 
         }
         
         if !self.isSublink {
+            rootMenuChildren.append(UIMenu(title: "Navigation", options: [.displayInline], children: [
+                UIAction(
+                    title: "Open Quickly",
+                    image: UIImage(systemName: "bolt.fill")
+                ) { [weak self] _ in
+                    self?.presentQuickOpen()
+                },
+                UIAction(
+                    title: "Search in Project",
+                    image: UIImage(systemName: "magnifyingglass")
+                ) { [weak self] _ in
+                    self?.presentSearchInProject()
+                }
+            ]))
             rootMenuChildren.append(UIMenu(title: "System", options: [.displayInline], children: [
                 UIAction(
                     title: "Browse SDK",
@@ -659,5 +703,183 @@ func share(url: URL, remove: Bool = false) {
         }
 
         topController.present(activityViewController, animated: true)
+    }
+
+    func presentQuickOpen() {
+        guard let rootURL = project?.url else { return }
+        let vc = ForkProjectLookupViewController(mode: .quickOpen, project: project, rootURL: rootURL) { [weak self] url, line in
+            self?.openFileFromLookup(url: url, line: line)
+        }
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+    }
+
+    func presentSearchInProject() {
+        guard let rootURL = project?.url else { return }
+        let vc = ForkProjectLookupViewController(mode: .textSearch, project: project, rootURL: rootURL) { [weak self] url, line in
+            self?.openFileFromLookup(url: url, line: line)
+        }
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        present(nav, animated: true)
+    }
+
+    private func openFileFromLookup(url: URL, line: Int?) {
+        let targetLine: CFIndex? = line.map { CFIndex(max(0, $0 - 1)) }
+        let targetCol: CFIndex? = line != nil ? 0 : nil
+        guard let editorVC = CodeEditorViewController(project: project, url: url, line: targetLine, column: targetCol) else { return }
+        let nav = UINavigationController(rootViewController: editorVC)
+        nav.modalPresentationStyle = .fullScreen
+        present(nav, animated: true)
+    }
+}
+
+private final class ForkProjectLookupViewController: UITableViewController, UISearchResultsUpdating {
+    enum Mode {
+        case quickOpen
+        case textSearch
+    }
+
+    struct Match {
+        let url: URL
+        let relativePath: String
+        let line: Int?
+        let preview: String?
+    }
+
+    private let mode: Mode
+    private let project: NXProject?
+    private let rootURL: URL
+    private let onSelect: (URL, Int?) -> Void
+    private var allFiles: [(url: URL, rel: String)] = []
+    private var results: [Match] = []
+    private let searchController = UISearchController(searchResultsController: nil)
+    private let searchableExtensions: Set<String> = ["swift", "c", "cpp", "cc", "h", "hpp", "m", "mm", "plist", "json", "md", "txt"]
+
+    init(mode: Mode, project: NXProject?, rootURL: URL, onSelect: @escaping (URL, Int?) -> Void) {
+        self.mode = mode
+        self.project = project
+        self.rootURL = rootURL
+        self.onSelect = onSelect
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = (mode == .quickOpen) ? "Open Quickly" : "Search in Project"
+        navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(closeSheet))
+        searchController.searchResultsUpdater = self
+        searchController.obscuresBackgroundDuringPresentation = false
+        searchController.searchBar.placeholder = (mode == .quickOpen) ? "Filename..." : "Search text..."
+        navigationItem.searchController = searchController
+        navigationItem.hidesSearchBarWhenScrolling = false
+        definesPresentationContext = true
+
+        loadProjectFiles()
+        if mode == .quickOpen {
+            results = allFiles.map { Match(url: $0.url, relativePath: $0.rel, line: nil, preview: nil) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            self.searchController.searchBar.becomeFirstResponder()
+        }
+    }
+
+    @objc private func closeSheet() {
+        dismiss(animated: true)
+    }
+
+    private func loadProjectFiles() {
+        let fm = FileManager.default
+        let basePath = rootURL.standardizedFileURL.path
+        guard let enumerator = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return }
+        for case let url as URL in enumerator {
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            let full = url.standardizedFileURL.path
+            let rel = full.hasPrefix(basePath + "/") ? String(full.dropFirst(basePath.count + 1)) : url.lastPathComponent
+            if rel.hasPrefix(".cache") || rel.hasPrefix("Cache") { continue }
+            if mode == .textSearch && !searchableExtensions.contains(url.pathExtension.lowercased()) { continue }
+            allFiles.append((url: url, rel: rel))
+        }
+        allFiles.sort { $0.rel.localizedCaseInsensitiveCompare($1.rel) == .orderedAscending }
+    }
+
+    func updateSearchResults(for searchController: UISearchController) {
+        let query = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if mode == .quickOpen {
+            if query.isEmpty {
+                results = allFiles.map { Match(url: $0.url, relativePath: $0.rel, line: nil, preview: nil) }
+            } else {
+                results = allFiles
+                    .filter { $0.rel.localizedCaseInsensitiveContains(query) }
+                    .map { Match(url: $0.url, relativePath: $0.rel, line: nil, preview: nil) }
+            }
+            tableView.reloadData()
+            return
+        }
+
+        guard !query.isEmpty else {
+            results = []
+            tableView.reloadData()
+            return
+        }
+
+        let filesSnapshot = allFiles
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            var found: [Match] = []
+            for entry in filesSnapshot {
+                guard let content = try? String(contentsOf: entry.url, encoding: .utf8) else { continue }
+                let lines = content.components(separatedBy: .newlines)
+                for (idx, lineText) in lines.enumerated() {
+                    if lineText.localizedCaseInsensitiveContains(query) {
+                        found.append(Match(
+                            url: entry.url,
+                            relativePath: entry.rel,
+                            line: idx + 1,
+                            preview: lineText.trimmingCharacters(in: .whitespaces)
+                        ))
+                        if found.count >= 250 { break }
+                    }
+                }
+                if found.count >= 250 { break }
+            }
+            DispatchQueue.main.async {
+                guard let self,
+                      (self.searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) == query else { return }
+                self.results = found
+                self.tableView.reloadData()
+            }
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return results.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "LookupCell") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "LookupCell")
+        let match = results[indexPath.row]
+        if let line = match.line {
+            cell.textLabel?.text = "\(match.relativePath):\(line)"
+            cell.detailTextLabel?.text = match.preview
+            cell.detailTextLabel?.textColor = .secondaryLabel
+        } else {
+            cell.textLabel?.text = match.url.lastPathComponent
+            cell.detailTextLabel?.text = match.relativePath
+            cell.detailTextLabel?.textColor = .secondaryLabel
+        }
+        cell.textLabel?.font = .systemFont(ofSize: 15, weight: .medium)
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        let match = results[indexPath.row]
+        dismiss(animated: true) {
+            self.onSelect(match.url, match.line)
+        }
     }
 }

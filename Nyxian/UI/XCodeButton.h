@@ -60,6 +60,9 @@
 + (void)startSpinningWithArcFraction:(CGFloat)fraction duration:(CFTimeInterval)duration;
 + (void)stopSpinning;
 
++ (UIView *)percentView;
++ (void)refreshPercent;
+
 @end
 
 #endif /* UI_XCODEBUTTON_H */

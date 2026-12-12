@@ -261,6 +261,7 @@ class ToolChainViewController: NXUITableViewController, URLSessionDownloadDelega
                     try? FileManager.default.createSymbolicLink(atPath: symURL.path, withDestinationPath: targetName)
                 }
                 try? FileManager.default.createDirectory(at: bootstrap.swiftModuleCacheURL, withIntermediateDirectories: false)
+                ForkSDKPatches.apply(force: true)
             }
 
             DispatchQueue.main.async {

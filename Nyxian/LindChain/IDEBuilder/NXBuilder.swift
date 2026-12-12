@@ -372,7 +372,11 @@ func buildProjectWithArgumentUI(targetViewController: UIViewController,
         let barButton: UIBarButtonItem = UIBarButtonItem(customView: XCButton.shared())
         
         NXBuilder.builds = true
-        targetViewController.navigationItem.setRightBarButtonItems([barButton], animated: true)
+        XCButton.resetProgress()
+        let percentItem = UIBarButtonItem(customView: XCButton.percentView())
+        percentItem.isEnabled = false
+        if #available(iOS 26.0, *) { percentItem.hidesSharedBackground = true }
+        targetViewController.navigationItem.setRightBarButtonItems([barButton, percentItem], animated: true)
         targetViewController.navigationItem.setHidesBackButton(true, animated: true)
         
         NXDocumentManager.shared().saveAll {

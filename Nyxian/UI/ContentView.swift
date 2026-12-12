@@ -71,6 +71,7 @@ import UIKit
         )
         self.navigationItem.setRightBarButtonItems([createItem, importItem], animated: false)
         
+        ForkSDKPatches.apply()
         reloadProjectsFromDisk()
     }
 
@@ -458,7 +459,19 @@ import UIKit
                 actions.append(changeIcon)
             }
 
-            let export: UIAction = UIAction(title: "Export", image: UIImage(systemName: "square.and.arrow.up.fill")) { _ in
+            let rename = UIAction(title: "Rename…", image: UIImage(systemName: "pencil")) { _ in
+                self.promptRenameProject(project)
+            }
+            actions.append(rename)
+
+            if project.projectConfig.schemeKind == .app {
+                let exportIPA = UIAction(title: "Export .ipa", image: UIImage(systemName: "shippingbox.fill")) { _ in
+                    buildProjectWithArgumentUI(targetViewController: self, project: project, buildType: .export)
+                }
+                actions.append(exportIPA)
+            }
+
+            let export: UIAction = UIAction(title: "Export Zip", image: UIImage(systemName: "square.and.arrow.up.fill")) { _ in
                 DispatchQueue.global().async {
                     let zipPath: String = "\(NSTemporaryDirectory())/\(project.projectConfig.displayName!).zip"
                     zipDirectoryAtPath(project.url.path, zipPath, true)
@@ -481,6 +494,44 @@ import UIKit
             
             return UIMenu(children: actions)
         }
+    }
+
+    private func promptRenameProject(_ project: NXProject) {
+        let oldName = project.projectConfig.displayName ?? ""
+        let alert = UIAlertController(title: "Rename Project", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = oldName
+            field.clearButtonMode = .whileEditing
+            field.autocapitalizationType = .words
+            field.returnKeyType = .done
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Rename", style: .default) { [weak self, weak alert] _ in
+            let newName = (alert?.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let self, !newName.isEmpty, newName != oldName else { return }
+            let plistURL = project.url.appendingPathComponent("Config/Project.plist")
+            guard let data = try? Data(contentsOf: plistURL),
+                  var plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+                NXAlertDiagnosticPresenter.notifyUser(with: .error, withMessage: "Could not read Config/Project.plist", withDelay: 0.0)
+                return
+            }
+            plist["NXDisplayName"] = newName
+            if var bundleInfo = plist["NXBundleInfo"] as? [String: Any] {
+                if (bundleInfo["CFBundleDisplayName"] as? String) == oldName {
+                    bundleInfo["CFBundleDisplayName"] = newName
+                }
+                if (bundleInfo["CFBundleName"] as? String) == oldName {
+                    bundleInfo["CFBundleName"] = newName
+                }
+                plist["NXBundleInfo"] = bundleInfo
+            }
+            if let outData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {
+                try? outData.write(to: plistURL, options: .atomic)
+                project.projectConfig.reloadData()
+                self.reloadProjectsFromDisk()
+            }
+        })
+        present(alert, animated: true)
     }
     
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -815,5 +866,51 @@ struct ProjectTemplateOptionsView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+}
+
+/// One-time edits of Nyxian's own copy of the iOS SDK so @State works without Xcode-only SwiftUIMacros.
+enum ForkSDKPatches {
+    private static let markerName = ".nyxian-fork-sdk-patches"
+    private static let version = "1"
+    private static let xcodeOnlyMacros = ["State"]
+
+    static func apply(force: Bool = false) {
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            let sdk: URL = NXBootstrap.shared().sdkURL
+            let marker = sdk.appendingPathComponent(markerName)
+            guard fm.fileExists(atPath: sdk.path) else { return }
+            if !force, (try? String(contentsOf: marker, encoding: .utf8)) == version { return }
+
+            var patchedFiles = 0
+            for framework in ["SwiftUICore", "SwiftUI"] {
+                let modules = sdk.appendingPathComponent("System/Library/Frameworks/\(framework).framework/Modules")
+                guard let enumerator = fm.enumerator(at: modules, includingPropertiesForKeys: nil) else { continue }
+                for case let url as URL in enumerator where url.pathExtension == "swiftinterface" {
+                    guard var text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                    let original = text
+                    for name in xcodeOnlyMacros {
+                        text = text.replacingOccurrences(
+                            of: #"\bmacro\s+"# + name + #"(?=\s*[(<])"#,
+                            with: "macro __NyxianXcodeOnly" + name,
+                            options: .regularExpression
+                        )
+                    }
+                    if text != original, (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil {
+                        patchedFiles += 1
+                    }
+                }
+            }
+            if patchedFiles > 0 {
+                let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+                if let items = try? fm.contentsOfDirectory(at: tmpDir, includingPropertiesForKeys: nil) {
+                    for item in items where item.lastPathComponent.hasPrefix("SwiftUI") && item.pathExtension == "swiftmodule" {
+                        try? fm.removeItem(at: item)
+                    }
+                }
+            }
+            try? version.write(to: marker, atomically: true, encoding: .utf8)
+        }
     }
 }

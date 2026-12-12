@@ -269,7 +269,38 @@ class UIDebugViewController: UITableViewController {
         
         let testButton: UIBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "trash.fill"), style: .plain, target: self, action: #selector(clearDatabase))
         testButton.tintColor = UIColor.systemRed
-        self.navigationItem.rightBarButtonItem = testButton
+        let copyAllButton = UIBarButtonItem(image: UIImage(systemName: "doc.on.doc"), style: .plain, target: self, action: #selector(copyAllIssues))
+        copyAllButton.accessibilityLabel = "Copy All Issues"
+        self.navigationItem.rightBarButtonItems = [testButton, copyAllButton]
+    }
+
+    @objc private func copyAllIssues() {
+        var lines: [String] = []
+        for obj in sortedDebugObjects where !obj.debugItems.isEmpty {
+            let fileName = (obj.title as NSString).lastPathComponent
+            for item in obj.debugItems {
+                let loc = item.line != nil ? ":\(item.line!):\(item.column ?? 0)" : ""
+                lines.append("\(fileName)\(loc): \(item.message)")
+            }
+        }
+        guard !lines.isEmpty else { return }
+        UIPasteboard.general.string = lines.joined(separator: "\n")
+        NXAlertDiagnosticPresenter.notifyUser(with: .note, withMessage: "Copied \(lines.count) issue\(lines.count == 1 ? "" : "s")", withDelay: 0.0)
+    }
+
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        let obj = sortedDebugObjects[indexPath.section]
+        guard indexPath.row < obj.debugItems.count else { return nil }
+        let item = obj.debugItems[indexPath.row]
+        let fileName = (obj.title as NSString).lastPathComponent
+        let loc = item.line != nil ? ":\(item.line!):\(item.column ?? 0)" : ""
+        let text = "\(fileName)\(loc): \(item.message)"
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+                UIPasteboard.general.string = text
+            }
+            return UIMenu(children: [copy])
+        }
     }
     
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
