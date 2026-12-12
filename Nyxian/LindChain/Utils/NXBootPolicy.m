@@ -88,14 +88,42 @@ NX_BOOT_ONLY __attribute__((constructor)) static void NXBootPolicyLoad(void)
 
 #endif /* NX_ROM_BOOTLOADER */
 
+static BOOL NXBootPolicyTrollStoreModeActive(void)
+{
+    NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+    NSString *containerPath = [bundlePath stringByDeletingLastPathComponent];
+    NSString *markerPath = [containerPath stringByAppendingPathComponent:@"_TrollStore"];
+    if(![NSFileManager.defaultManager fileExistsAtPath:markerPath])
+    {
+        return NO;
+    }
+    NSString *bundledHelper = [bundlePath stringByAppendingPathComponent:@"trollstorehelper"];
+    BOOL hasHelper = [NSFileManager.defaultManager fileExistsAtPath:bundledHelper] ||
+                     [NSFileManager.defaultManager fileExistsAtPath:@"/Applications/TrollStore.app/trollstorehelper"];
+    if(!hasHelper)
+    {
+        return NO;
+    }
+    id pref = [NSUserDefaults.standardUserDefaults objectForKey:@"LDEUseTrollStoreInstall"];
+    return pref == nil ? YES : [pref boolValue];
+}
+
 BOOL NXBootPolicyTrustStoreValidation(void)
 {
+    if(NXBootPolicyTrollStoreModeActive())
+    {
+        return NO;
+    }
     const NXBootPolicyValues *values = NXBootPolicyCurrent;
     return values == NULL || values->magic != NXBOOTPOLICY_MAGIC || values->trustStoreValidation != 0;
 }
 
 BOOL NXBootPolicyTSSValidation(void)
 {
+    if(NXBootPolicyTrollStoreModeActive())
+    {
+        return NO;
+    }
     const NXBootPolicyValues *values = NXBootPolicyCurrent;
     return values == NULL || values->magic != NXBOOTPOLICY_MAGIC || values->tssValidation != 0;
 }
