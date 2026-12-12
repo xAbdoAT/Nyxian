@@ -39,7 +39,7 @@
 
 - (CFIndex)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section
 {
-    return NXApplicationState.extensionLessMode ? 3 : 4;
+    return NXApplicationState.extensionLessMode ? 4 : 5;
 }
 
 - (UITableViewCell*)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath
@@ -69,6 +69,10 @@
         case 3:
             cell.imageView.image = [UIImage systemImageNamed:@"person.3.fill"];
             cell.textLabel.text = @"Credits";
+            break;
+        case 4:
+            cell.imageView.image = [UIImage systemImageNamed:@"antenna.radiowaves.left.and.right"];
+            cell.textLabel.text = @"MCP Server";
             break;
         default:
             break;
@@ -106,6 +110,9 @@
             break;
         case 3:
             viewController = [[CreditsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+            break;
+        case 4:
+            viewController = [[MCPServerViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
             break;
         default:
             break;

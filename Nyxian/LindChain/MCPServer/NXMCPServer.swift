@@ -1,0 +1,1033 @@
+/*
+ SPDX-License-Identifier: LicenseRef-EPSL-1.1
+
+ Copyright (C) 2025 - 2026 emexlab
+
+ This file is part of Nyxian.
+*/
+
+import Foundation
+import Network
+import Security
+import UIKit
+
+@objcMembers
+final class NXMCPServer: NSObject {
+    static let shared = NXMCPServer()
+
+    static let enabledKey = "NXMCPEnabled"
+    static let portKey = "NXMCPPort"
+    static let tokenKey = "NXMCPToken"
+    static let keepAwakeKey = "NXMCPKeepAwake"
+    static let didChangeNotification = Notification.Name("NXMCPServerDidChange")
+
+    private let queue = DispatchQueue(label: "com.nyxian.mcp.server", qos: .userInitiated)
+    private var listener: NWListener?
+    private(set) var isRunning: Bool = false
+    private(set) var lastError: String?
+    private(set) var lastBuildSummary: [String: Any] = [:]
+
+    private override init() {
+        super.init()
+        _ = self.token
+    }
+
+    var isEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.enabledKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
+            if newValue {
+                start()
+            } else {
+                stop()
+            }
+        }
+    }
+
+    var port: UInt16 {
+        get {
+            let saved = UserDefaults.standard.integer(forKey: Self.portKey)
+            if saved >= 1024 && saved <= 65535 {
+                return UInt16(saved)
+            }
+            return 8377
+        }
+        set {
+            let clamped = max(1024, min(65535, Int(newValue)))
+            UserDefaults.standard.set(clamped, forKey: Self.portKey)
+            if isRunning {
+                stop()
+                start()
+            } else {
+                notifyChange()
+            }
+        }
+    }
+
+    var keepAwake: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.keepAwakeKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.keepAwakeKey)
+            applyKeepAwake()
+            notifyChange()
+        }
+    }
+
+    var token: String {
+        if let existing = UserDefaults.standard.string(forKey: Self.tokenKey), !existing.isEmpty {
+            return existing
+        }
+        return regenerateToken()
+    }
+
+    @discardableResult
+    func regenerateToken() -> String {
+        var bytes = [UInt8](repeating: 0, count: 24)
+        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let generated = bytes.map { String(format: "%02x", $0) }.joined()
+        UserDefaults.standard.set(generated, forKey: Self.tokenKey)
+        notifyChange()
+        return generated
+    }
+
+    func startIfEnabled() {
+        if isEnabled && !isRunning {
+            start()
+        }
+        applyKeepAwake()
+    }
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.listener?.cancel()
+            self.listener = nil
+            self.lastError = nil
+
+            guard let nwPort = NWEndpoint.Port(rawValue: self.port) else {
+                self.lastError = "Invalid port \(self.port)"
+                self.isRunning = false
+                self.notifyChange()
+                return
+            }
+
+            do {
+                let params = NWParameters.tcp
+                params.allowLocalEndpointReuse = true
+                let newListener = try NWListener(using: params, on: nwPort)
+                newListener.stateUpdateHandler = { [weak self] state in
+                    guard let self else { return }
+                    switch state {
+                    case .ready:
+                        self.isRunning = true
+                        self.lastError = nil
+                        self.applyKeepAwake()
+                        self.notifyChange()
+                    case .failed(let err):
+                        self.isRunning = false
+                        self.lastError = err.localizedDescription
+                        self.applyKeepAwake()
+                        self.notifyChange()
+                    case .cancelled:
+                        self.isRunning = false
+                        self.applyKeepAwake()
+                        self.notifyChange()
+                    default:
+                        break
+                    }
+                }
+                newListener.newConnectionHandler = { [weak self] conn in
+                    self?.handleConnection(conn)
+                }
+                self.listener = newListener
+                newListener.start(queue: self.queue)
+            } catch {
+                self.isRunning = false
+                self.lastError = error.localizedDescription
+                self.notifyChange()
+            }
+        }
+    }
+
+    func stop() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.listener?.cancel()
+            self.listener = nil
+            self.isRunning = false
+            self.applyKeepAwake()
+            self.notifyChange()
+        }
+    }
+
+    private func applyKeepAwake() {
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = (self.isEnabled && self.keepAwake)
+        }
+    }
+
+    private func notifyChange() {
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+    }
+
+    static func localIPAddress() -> String? {
+        var address: String?
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        for ptr in sequence(first: firstAddr, next: { $0.pointee.ifa_next }) {
+            let interface = ptr.pointee
+            let addrFamily = interface.ifa_addr.pointee.sa_family
+            if addrFamily == UInt8(AF_INET) {
+                let name = String(cString: interface.ifa_name)
+                if name == "en0" || name == "utun0" || name == "utun1" || name == "utun2" || name == "pdp_ip0" {
+                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                    if getnameinfo(interface.ifa_addr, socklen_t(interface.ifa_addr.pointee.sa_len),
+                                   &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
+                        let ip = String(cString: hostname)
+                        if name == "en0" {
+                            return ip
+                        }
+                        if address == nil {
+                            address = ip
+                        }
+                    }
+                }
+            }
+        }
+        return address
+    }
+
+    // MARK: - HTTP Connection Handling
+
+    private func handleConnection(_ connection: NWConnection) {
+        connection.start(queue: queue)
+        receiveHTTPRequest(on: connection, buffer: Data())
+    }
+
+    private func receiveHTTPRequest(on connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1024 * 1024) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            var acc = buffer
+            if let data { acc.append(data) }
+
+            if let parsed = self.parseHTTPRequest(acc) {
+                self.dispatchHTTPRequest(parsed, on: connection)
+                return
+            }
+
+            if isComplete || error != nil {
+                connection.cancel()
+                return
+            }
+
+            if acc.count > 16 * 1024 * 1024 {
+                self.sendHTTPResponse(on: connection, status: "413 Payload Too Large", body: Data("{\"error\":\"Payload too large\"}".utf8))
+                return
+            }
+            self.receiveHTTPRequest(on: connection, buffer: acc)
+        }
+    }
+
+    private struct HTTPRequest {
+        let method: String
+        let path: String
+        let headers: [String: String]
+        let body: Data
+    }
+
+    private func parseHTTPRequest(_ data: Data) -> HTTPRequest? {
+        let separator = Data("\r\n\r\n".utf8)
+        guard let range = data.range(of: separator) else { return nil }
+        let headerData = data[..<range.lowerBound]
+        guard let headerStr = String(data: headerData, encoding: .utf8) else { return nil }
+        let lines = headerStr.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else { return nil }
+        let parts = requestLine.split(separator: " ", maxSplits: 2)
+        guard parts.count >= 2 else { return nil }
+
+        let method = String(parts[0]).uppercased()
+        let path = String(parts[1])
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let idx = line.firstIndex(of: ":") {
+                let k = line[..<idx].trimmingCharacters(in: .whitespaces).lowercased()
+                let v = line[line.index(after: idx)...].trimmingCharacters(in: .whitespaces)
+                headers[k] = v
+            }
+        }
+
+        let bodyStart = range.upperBound
+        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+        if data.count - bodyStart < contentLength {
+            return nil
+        }
+        let body = data.subdata(in: bodyStart..<(bodyStart + contentLength))
+        return HTTPRequest(method: method, path: path, headers: headers, body: body)
+    }
+
+    private func dispatchHTTPRequest(_ req: HTTPRequest, on connection: NWConnection) {
+        if req.method == "GET" && (req.path == "/health" || req.path == "/") {
+            let health: [String: Any] = [
+                "status": "ok",
+                "app": "Nyxian",
+                "trollstore": NXTrollStoreSupport.isTrollStoreAvailable(),
+                "trollstore_mode": NXTrollStoreSupport.useTrollStoreMode(),
+                "building": NXBuilder.builds,
+                "port": Int(port)
+            ]
+            let body = (try? JSONSerialization.data(withJSONObject: health)) ?? Data("{\"status\":\"ok\"}".utf8)
+            sendHTTPResponse(on: connection, status: "200 OK", body: body)
+            return
+        }
+
+        let auth = req.headers["authorization"] ?? ""
+        let expected = "Bearer \(token)"
+        guard auth == expected else {
+            sendHTTPResponse(on: connection, status: "401 Unauthorized", body: Data("{\"error\":\"Unauthorized\"}".utf8))
+            return
+        }
+
+        guard req.method == "POST" && req.path.hasPrefix("/mcp") else {
+            sendHTTPResponse(on: connection, status: "404 Not Found", body: Data("{\"error\":\"Not found\"}".utf8))
+            return
+        }
+
+        guard let json = (try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any] else {
+            sendJSONRPCError(on: connection, id: NSNull(), code: -32700, message: "Parse error")
+            return
+        }
+
+        let id = json["id"]
+        guard let method = json["method"] as? String else {
+            sendJSONRPCError(on: connection, id: id ?? NSNull(), code: -32600, message: "Invalid Request")
+            return
+        }
+
+        let params = json["params"] as? [String: Any] ?? [:]
+
+        switch method {
+        case "initialize":
+            let result: [String: Any] = [
+                "protocolVersion": "2024-11-05",
+                "capabilities": ["tools": [:]],
+                "serverInfo": ["name": "NyxianMCP", "version": "1.0.0"]
+            ]
+            sendJSONRPCResult(on: connection, id: id ?? NSNull(), result: result)
+
+        case "notifications/initialized":
+            sendHTTPResponse(on: connection, status: "204 No Content", body: Data())
+
+        case "ping":
+            sendJSONRPCResult(on: connection, id: id ?? NSNull(), result: [:])
+
+        case "tools/list":
+            sendJSONRPCResult(on: connection, id: id ?? NSNull(), result: ["tools": toolDefinitions()])
+
+        case "tools/call":
+            guard let name = params["name"] as? String else {
+                sendJSONRPCError(on: connection, id: id ?? NSNull(), code: -32602, message: "Missing tool name")
+                return
+            }
+            let args = params["arguments"] as? [String: Any] ?? [:]
+            DispatchQueue.global(qos: .userInitiated).async {
+                let response = self.executeTool(name: name, args: args)
+                self.sendJSONRPCResult(on: connection, id: id ?? NSNull(), result: response)
+            }
+
+        default:
+            sendJSONRPCError(on: connection, id: id ?? NSNull(), code: -32601, message: "Method not found: \(method)")
+        }
+    }
+
+    private func sendJSONRPCResult(on connection: NWConnection, id: Any, result: Any) {
+        let payload: [String: Any] = ["jsonrpc": "2.0", "id": id, "result": result]
+        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+        sendHTTPResponse(on: connection, status: "200 OK", body: data)
+    }
+
+    private func sendJSONRPCError(on connection: NWConnection, id: Any, code: Int, message: String) {
+        let payload: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": ["code": code, "message": message]
+        ]
+        let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data("{}".utf8)
+        sendHTTPResponse(on: connection, status: "200 OK", body: data)
+    }
+
+    private func sendHTTPResponse(on connection: NWConnection, status: String, body: Data) {
+        var header = "HTTP/1.1 \(status)\r\n"
+        header += "Content-Type: application/json; charset=utf-8\r\n"
+        header += "Content-Length: \(body.count)\r\n"
+        header += "Connection: close\r\n\r\n"
+        var full = Data(header.utf8)
+        full.append(body)
+        connection.send(content: full, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    // MARK: - Tool Definitions
+
+    private func toolDefinitions() -> [[String: Any]] {
+        func tool(_ name: String, _ desc: String, _ props: [String: Any], _ required: [String] = []) -> [String: Any] {
+            var schema: [String: Any] = ["type": "object", "properties": props]
+            if !required.isEmpty { schema["required"] = required }
+            return ["name": name, "description": desc, "inputSchema": schema]
+        }
+        return [
+            tool("list_projects", "List all Nyxian projects with name, bundleId, scheme, and path.", [:]),
+            tool("create_project", "Create a new Nyxian project.", [
+                "name": ["type": "string"],
+                "organization": ["type": "string", "description": "Optional org prefix, default com.example"],
+                "scheme": ["type": "string", "description": "app, utility, or kext (default app)"],
+                "language": ["type": "string", "description": "swift, objc, cxx, or c (default swift)"],
+                "interface": ["type": "string", "description": "swiftui or uikit (default swiftui)"]
+            ], ["name"]),
+            tool("rename_project", "Rename an existing project's display name.", [
+                "project": ["type": "string", "description": "Project name, UUID folder, or bundleId"],
+                "new_name": ["type": "string"]
+            ], ["project", "new_name"]),
+            tool("delete_project", "Delete a Nyxian project.", [
+                "project": ["type": "string"]
+            ], ["project"]),
+            tool("get_project_config", "Read Config/Project.plist of a project.", [
+                "project": ["type": "string"]
+            ], ["project"]),
+            tool("update_project_config", "Update keys in Config/Project.plist.", [
+                "project": ["type": "string"],
+                "updates": ["type": "object", "description": "Key-value pairs to set in Project.plist"]
+            ], ["project", "updates"]),
+            tool("list_files", "List files inside a Nyxian project.", [
+                "project": ["type": "string"],
+                "subpath": ["type": "string", "description": "Optional relative subdirectory"]
+            ], ["project"]),
+            tool("read_file", "Read a UTF-8 file inside a Nyxian project.", [
+                "project": ["type": "string"],
+                "path": ["type": "string"]
+            ], ["project", "path"]),
+            tool("write_file", "Create or overwrite a UTF-8 file inside a Nyxian project.", [
+                "project": ["type": "string"],
+                "path": ["type": "string"],
+                "content": ["type": "string"],
+                "allow_config": ["type": "boolean", "description": "Required to write inside Config/"]
+            ], ["project", "path", "content"]),
+            tool("patch_file", "Find and replace an exact string in a project file.", [
+                "project": ["type": "string"],
+                "path": ["type": "string"],
+                "target": ["type": "string"],
+                "replacement": ["type": "string"],
+                "allow_config": ["type": "boolean"]
+            ], ["project", "path", "target", "replacement"]),
+            tool("delete_file", "Delete a file or folder inside a Nyxian project.", [
+                "project": ["type": "string"],
+                "path": ["type": "string"],
+                "allow_config": ["type": "boolean"]
+            ], ["project", "path"]),
+            tool("search_in_project", "Search text across all source files in a project.", [
+                "project": ["type": "string"],
+                "query": ["type": "string"]
+            ], ["project", "query"]),
+            tool("build_project", "Compile, sign, and run or export a Nyxian project.", [
+                "project": ["type": "string"],
+                "type": ["type": "string", "description": "run (default) or export"]
+            ], ["project"]),
+            tool("get_build_status", "Check whether a build is running and the last build result.", [:]),
+            tool("get_diagnostics", "Read compiler and linker diagnostics from Issue Navigator (debug.json).", [
+                "project": ["type": "string"]
+            ], ["project"]),
+            tool("install_ipa", "Install an .ipa at a path using TrollStore.", [
+                "path": ["type": "string"]
+            ], ["path"]),
+            tool("launch_app", "Launch an installed app by bundle identifier.", [
+                "bundle_id": ["type": "string"]
+            ], ["bundle_id"]),
+            tool("kill_app", "Terminate a running process by name or bundle identifier.", [
+                "name": ["type": "string"]
+            ], ["name"]),
+            tool("list_apps", "List installed user/TrollStore applications.", [:]),
+            tool("screenshot", "Capture a PNG screenshot of Nyxian's active window (including LiveContainer guest apps).", [:]),
+            tool("get_crash_logs", "List recent .ips/.crash crash logs on the device.", [
+                "limit": ["type": "integer"]
+            ]),
+            tool("read_crash_log", "Read a crash log file by filename or full path.", [
+                "name": ["type": "string"],
+                "max_bytes": ["type": "integer"]
+            ], ["name"]),
+            tool("get_device_info", "Get iOS version, device model, TrollStore status, and local IP.", [:]),
+            tool("get_clipboard", "Read current iOS pasteboard text.", [:]),
+            tool("set_clipboard", "Write text to the iOS pasteboard.", [
+                "text": ["type": "string"]
+            ], ["text"]),
+            tool("open_url", "Open a URL or app URL scheme on the device.", [
+                "url": ["type": "string"]
+            ], ["url"]),
+            tool("run_command", "Execute a shell command on device (requires TrollStore/jailbreak shell).", [
+                "command": ["type": "string"]
+            ], ["command"])
+        ]
+    }
+
+    // MARK: - Tool Execution
+
+    private func textResult(_ text: String, isError: Bool = false) -> [String: Any] {
+        return [
+            "content": [["type": "text", "text": text]],
+            "isError": isError
+        ]
+    }
+
+    private func jsonResult(_ obj: Any, isError: Bool = false) -> [String: Any] {
+        if let data = try? JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys]),
+           let str = String(data: data, encoding: .utf8) {
+            return textResult(str, isError: isError)
+        }
+        return textResult(String(describing: obj), isError: isError)
+    }
+
+    private func projectsRootURL() -> URL {
+        return NXBootstrap.shared().rootURL.appendingPathComponent("Projects")
+    }
+
+    private func allProjects() -> [NXProject] {
+        guard let raw = NXProject.listProjects(at: projectsRootURL()) as? [String: [NXProject]] else {
+            return []
+        }
+        return raw.values.flatMap { $0 }
+    }
+
+    private func resolveProject(_ identifier: String) -> NXProject? {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        let projects = allProjects()
+        return projects.first { $0.url.lastPathComponent == trimmed }
+            ?? projects.first { ($0.projectConfig.bundleid ?? "").caseInsensitiveCompare(trimmed) == .orderedSame }
+            ?? projects.first { ($0.projectConfig.displayName ?? "").caseInsensitiveCompare(trimmed) == .orderedSame }
+            ?? projects.first { ($0.projectConfig.executable ?? "").caseInsensitiveCompare(trimmed) == .orderedSame }
+    }
+
+    private func resolveSafePath(in project: NXProject, relativePath: String, allowConfig: Bool) -> URL? {
+        let root = project.url.standardizedFileURL.resolvingSymlinksInPath()
+        let cleaned = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if cleaned.isEmpty { return root }
+        let candidate = root.appendingPathComponent(cleaned).standardizedFileURL.resolvingSymlinksInPath()
+        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard candidate.path == root.path || candidate.path.hasPrefix(rootPath) else {
+            return nil
+        }
+        if !allowConfig {
+            let rel = String(candidate.path.dropFirst(rootPath.count))
+            if rel == "Config" || rel.hasPrefix("Config/") {
+                return nil
+            }
+        }
+        return candidate
+    }
+
+    private func executeTool(name: String, args: [String: Any]) -> [String: Any] {
+        switch name {
+        case "list_projects":
+            let list = allProjects().map { p -> [String: Any] in
+                [
+                    "id": p.url.lastPathComponent,
+                    "name": p.projectConfig.displayName ?? p.projectConfig.executable ?? "Unknown",
+                    "executable": p.projectConfig.executable ?? "Unknown",
+                    "bundle_id": p.projectConfig.bundleid ?? "",
+                    "deployment_target": p.projectConfig.deploymentTarget ?? "",
+                    "path": p.url.path
+                ]
+            }
+            return jsonResult(["projects": list])
+
+        case "create_project":
+            guard let name = args["name"] as? String, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return textResult("Missing project name", isError: true)
+            }
+            let org = (args["organization"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "com.example"
+            let cleanName = name.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+            let bundleId = "\(org).\(cleanName.isEmpty ? "App" : cleanName)"
+            let schemeStr = (args["scheme"] as? String ?? "app").lowercased()
+            let scheme: NXProjectSchemeKind = (schemeStr == "utility") ? .utility : (schemeStr == "kext" ? .kSurfaceKext : .app)
+            let langStr = (args["language"] as? String ?? "swift").lowercased()
+            let lang: NXProjectLanguageKind = (langStr == "objc") ? .objectiveC : (langStr == "cxx" || langStr == "cpp" ? .CXX : (langStr == "c" ? .C : .swift))
+            let ifaceStr = (args["interface"] as? String ?? "swiftui").lowercased()
+            let iface: NXProjectInterfaceKind = (ifaceStr == "uikit") ? .UIKit : .swiftUI
+
+            guard let project = NXProject.createProject(
+                at: projectsRootURL(),
+                withName: name,
+                withOrganizationIdentifier: org,
+                withBundleIdentifier: bundleId,
+                withSchemeKind: scheme,
+                withLanguageKind: lang,
+                withInterfaceKind: iface
+            ) else {
+                return textResult("Failed to create project", isError: true)
+            }
+            return jsonResult([
+                "id": project.url.lastPathComponent,
+                "name": project.projectConfig.displayName ?? name,
+                "bundle_id": project.projectConfig.bundleid ?? bundleId,
+                "path": project.url.path
+            ])
+
+        case "rename_project":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey),
+                  let newName = (args["new_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !newName.isEmpty else {
+                return textResult("Project not found or invalid new_name", isError: true)
+            }
+            let plistURL = project.url.appendingPathComponent("Config/Project.plist")
+            guard let data = try? Data(contentsOf: plistURL),
+                  var plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+                return textResult("Could not read Project.plist", isError: true)
+            }
+            plist["NXDisplayName"] = newName
+            if var info = plist["NXBundleInfo"] as? [String: Any] {
+                info["CFBundleDisplayName"] = newName
+                info["CFBundleName"] = newName
+                plist["NXBundleInfo"] = info
+            }
+            guard let outData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else {
+                return textResult("Failed to serialize Project.plist", isError: true)
+            }
+            do {
+                try outData.write(to: plistURL, options: .atomic)
+                project.projectConfig.reloadData()
+                return jsonResult(["ok": true, "name": newName])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "delete_project":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey) else {
+                return textResult("Project not found", isError: true)
+            }
+            do {
+                try FileManager.default.removeItem(at: project.url)
+                return jsonResult(["ok": true, "deleted": project.url.lastPathComponent])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "get_project_config":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey) else {
+                return textResult("Project not found", isError: true)
+            }
+            let plistURL = project.url.appendingPathComponent("Config/Project.plist")
+            guard let data = try? Data(contentsOf: plistURL),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+                return textResult("Could not read Project.plist", isError: true)
+            }
+            return jsonResult(plist)
+
+        case "update_project_config":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey),
+                  let updates = args["updates"] as? [String: Any] else {
+                return textResult("Project not found or invalid updates", isError: true)
+            }
+            let plistURL = project.url.appendingPathComponent("Config/Project.plist")
+            guard let data = try? Data(contentsOf: plistURL),
+                  var plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any] else {
+                return textResult("Could not read Project.plist", isError: true)
+            }
+            for (k, v) in updates { plist[k] = v }
+            guard let outData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) else {
+                return textResult("Failed to serialize Project.plist", isError: true)
+            }
+            do {
+                try outData.write(to: plistURL, options: .atomic)
+                project.projectConfig.reloadData()
+                return jsonResult(["ok": true])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "list_files":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey) else {
+                return textResult("Project not found", isError: true)
+            }
+            let subpath = args["subpath"] as? String ?? ""
+            guard let targetDir = resolveSafePath(in: project, relativePath: subpath, allowConfig: true) else {
+                return textResult("Invalid path", isError: true)
+            }
+            let base = project.url.standardizedFileURL.resolvingSymlinksInPath().path
+            let prefix = base.hasSuffix("/") ? base : base + "/"
+            var files: [[String: Any]] = []
+            if let enumerator = FileManager.default.enumerator(at: targetDir, includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
+                for case let url as URL in enumerator {
+                    let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+                    let rel = resolved.hasPrefix(prefix) ? String(resolved.dropFirst(prefix.count)) : url.lastPathComponent
+                    if rel.hasPrefix(".cache") || rel.hasPrefix("Cache") { continue }
+                    let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
+                    files.append([
+                        "path": rel,
+                        "is_dir": vals?.isDirectory ?? false,
+                        "size": vals?.fileSize ?? 0
+                    ])
+                }
+            }
+            return jsonResult(["files": files])
+
+        case "read_file":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey),
+                  let path = args["path"] as? String,
+                  let url = resolveSafePath(in: project, relativePath: path, allowConfig: true) else {
+                return textResult("Project or file path invalid", isError: true)
+            }
+            do {
+                let text = try String(contentsOf: url, encoding: .utf8)
+                return textResult(text)
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "write_file":
+            let allowConfig = args["allow_config"] as? Bool ?? false
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey),
+                  let path = args["path"] as? String,
+                  let content = args["content"] as? String,
+                  let url = resolveSafePath(in: project, relativePath: path, allowConfig: allowConfig) else {
+                return textResult("Project or file path invalid (pass allow_config=true for Config/)", isError: true)
+            }
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try content.write(to: url, atomically: true, encoding: .utf8)
+                return jsonResult(["ok": true, "path": path, "bytes": content.utf8.count])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "patch_file":
+            let allowConfig = args["allow_config"] as? Bool ?? false
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey),
+                  let path = args["path"] as? String,
+                  let target = args["target"] as? String,
+                  let replacement = args["replacement"] as? String,
+                  let url = resolveSafePath(in: project, relativePath: path, allowConfig: allowConfig) else {
+                return textResult("Invalid arguments or path", isError: true)
+            }
+            do {
+                let original = try String(contentsOf: url, encoding: .utf8)
+                guard original.contains(target) else {
+                    return textResult("Target string not found in \(path)", isError: true)
+                }
+                let updated = original.replacingOccurrences(of: target, with: replacement)
+                try updated.write(to: url, atomically: true, encoding: .utf8)
+                return jsonResult(["ok": true, "path": path])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "delete_file":
+            let allowConfig = args["allow_config"] as? Bool ?? false
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey),
+                  let path = args["path"] as? String,
+                  let url = resolveSafePath(in: project, relativePath: path, allowConfig: allowConfig),
+                  url.path != project.url.standardizedFileURL.resolvingSymlinksInPath().path else {
+                return textResult("Invalid path", isError: true)
+            }
+            do {
+                try FileManager.default.removeItem(at: url)
+                return jsonResult(["ok": true, "deleted": path])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "search_in_project":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey),
+                  let query = args["query"] as? String, !query.isEmpty else {
+                return textResult("Project not found or empty query", isError: true)
+            }
+            let base = project.url.standardizedFileURL.resolvingSymlinksInPath().path
+            let prefix = base.hasSuffix("/") ? base : base + "/"
+            var matches: [[String: Any]] = []
+            if let enumerator = FileManager.default.enumerator(at: project.url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+                for case let url as URL in enumerator {
+                    guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                    guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                    let resolved = url.standardizedFileURL.resolvingSymlinksInPath().path
+                    let rel = resolved.hasPrefix(prefix) ? String(resolved.dropFirst(prefix.count)) : url.lastPathComponent
+                    for (idx, line) in text.components(separatedBy: .newlines).enumerated() {
+                        if line.localizedCaseInsensitiveContains(query) {
+                            matches.append(["path": rel, "line": idx + 1, "text": line.trimmingCharacters(in: .whitespaces)])
+                            if matches.count >= 200 { break }
+                        }
+                    }
+                    if matches.count >= 200 { break }
+                }
+            }
+            return jsonResult(["matches": matches])
+
+        case "build_project":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey) else {
+                return textResult("Project not found", isError: true)
+            }
+            if NXBuilder.builds {
+                return textResult("Another build is already in progress", isError: true)
+            }
+            let typeStr = (args["type"] as? String ?? "run").lowercased()
+            let buildType: NXBuilder.BuildType = (typeStr == "export") ? .export : .run
+
+            let sem = DispatchSemaphore(value: 0)
+            var buildOK = false
+            var buildOutput: String?
+
+            DispatchQueue.main.async {
+                NXBuilder.builds = true
+                NXDocumentManager.shared().saveAll {
+                    NXBuilder.buildProject(withProject: project, buildType: buildType) { success, output in
+                        NXBuilder.builds = false
+                        buildOK = success
+                        buildOutput = output
+                        sem.signal()
+                    }
+                }
+            }
+
+            _ = sem.wait(timeout: .now() + 300)
+            let diags = readDiagnosticsArray(for: project)
+            let summary: [String: Any] = [
+                "success": buildOK,
+                "type": typeStr,
+                "output": buildOutput ?? "",
+                "bundle_id": project.projectConfig.bundleid ?? "",
+                "diagnostics": diags
+            ]
+            lastBuildSummary = summary
+            return jsonResult(summary, isError: !buildOK)
+
+        case "get_build_status":
+            return jsonResult([
+                "building": NXBuilder.builds,
+                "last_build": lastBuildSummary
+            ])
+
+        case "get_diagnostics":
+            guard let projKey = args["project"] as? String, let project = resolveProject(projKey) else {
+                return textResult("Project not found", isError: true)
+            }
+            return jsonResult(["diagnostics": readDiagnosticsArray(for: project)])
+
+        case "install_ipa":
+            guard let path = args["path"] as? String else {
+                return textResult("Missing path", isError: true)
+            }
+            do {
+                try NXTrollStoreSupport.installIpa(atPath: path)
+                return jsonResult(["ok": true, "path": path])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "launch_app":
+            guard let bundleID = args["bundle_id"] as? String else {
+                return textResult("Missing bundle_id", isError: true)
+            }
+            do {
+                try NXTrollStoreSupport.openApplication(withBundleIdentifier: bundleID)
+                return jsonResult(["ok": true, "bundle_id": bundleID])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "kill_app":
+            guard let target = args["name"] as? String, !target.isEmpty else {
+                return textResult("Missing process name", isError: true)
+            }
+            let safe = target.replacingOccurrences(of: "'", with: "'\\''")
+            return runShellCommand("killall -9 '\(safe)' 2>&1 || pkill -9 -f '\(safe)' 2>&1")
+
+        case "list_apps":
+            guard let wsClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
+                  let ws = wsClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject,
+                  let apps = ws.perform(NSSelectorFromString("allInstalledApplications"))?.takeUnretainedValue() as? [NSObject] else {
+                return textResult("LSApplicationWorkspace unavailable", isError: true)
+            }
+            var list: [[String: Any]] = []
+            for proxy in apps {
+                let bid = proxy.value(forKey: "applicationIdentifier") as? String ?? ""
+                let type = proxy.value(forKey: "applicationType") as? String ?? ""
+                if type == "System" && !bid.hasPrefix("com.cr4zy") { continue }
+                let name = (proxy.value(forKey: "localizedName") as? String) ?? bid
+                list.append(["bundle_id": bid, "name": name, "type": type])
+            }
+            return jsonResult(["apps": list])
+
+        case "screenshot":
+            let sem = DispatchSemaphore(value: 0)
+            var pngBase64: String?
+            DispatchQueue.main.async {
+                if let scene = UIApplication.shared.connectedScenes.first(where: { $0.activationState == .foregroundActive }) as? UIWindowScene ?? UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                   let window = scene.windows.first(where: { $0.isKeyWindow }) ?? scene.windows.first {
+                    let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+                    let image = renderer.image { _ in
+                        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+                    }
+                    pngBase64 = image.pngData()?.base64EncodedString()
+                }
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 10)
+            guard let b64 = pngBase64 else {
+                return textResult("Failed to capture screenshot", isError: true)
+            }
+            return [
+                "content": [
+                    ["type": "image", "data": b64, "mimeType": "image/png"]
+                ],
+                "isError": false
+            ]
+
+        case "get_crash_logs":
+            let limit = args["limit"] as? Int ?? 20
+            let dir = "/var/mobile/Library/Logs/CrashReporter"
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(atPath: dir) else {
+                return textResult("Cannot access CrashReporter directory", isError: true)
+            }
+            let logs = files.filter { $0.hasSuffix(".ips") || $0.hasSuffix(".crash") }
+                .sorted(by: >)
+                .prefix(max(1, limit))
+                .map { String($0) }
+            return jsonResult(["directory": dir, "logs": Array(logs)])
+
+        case "read_crash_log":
+            guard let name = args["name"] as? String else {
+                return textResult("Missing name", isError: true)
+            }
+            let maxBytes = args["max_bytes"] as? Int ?? 32768
+            let path = name.hasPrefix("/") ? name : "/var/mobile/Library/Logs/CrashReporter/\(name)"
+            guard let data = FileManager.default.contents(atPath: path) else {
+                return textResult("Crash log not found: \(path)", isError: true)
+            }
+            let slice = data.prefix(maxBytes)
+            return textResult(String(decoding: slice, as: UTF8.self))
+
+        case "get_device_info":
+            let dev = UIDevice.current
+            return jsonResult([
+                "model": dev.model,
+                "system_name": dev.systemName,
+                "system_version": dev.systemVersion,
+                "trollstore": NXTrollStoreSupport.isTrollStoreAvailable(),
+                "trollstore_mode": NXTrollStoreSupport.useTrollStoreMode(),
+                "ip": Self.localIPAddress() ?? "unknown",
+                "mcp_port": Int(port)
+            ])
+
+        case "get_clipboard":
+            let sem = DispatchSemaphore(value: 0)
+            var text = ""
+            DispatchQueue.main.async {
+                text = UIPasteboard.general.string ?? ""
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 5)
+            return textResult(text)
+
+        case "set_clipboard":
+            guard let text = args["text"] as? String else {
+                return textResult("Missing text", isError: true)
+            }
+            DispatchQueue.main.async {
+                UIPasteboard.general.string = text
+            }
+            return jsonResult(["ok": true])
+
+        case "open_url":
+            guard let urlStr = args["url"] as? String, let url = URL(string: urlStr) else {
+                return textResult("Invalid url", isError: true)
+            }
+            let sem = DispatchSemaphore(value: 0)
+            var opened = false
+            DispatchQueue.main.async {
+                UIApplication.shared.open(url, options: [:]) { ok in
+                    opened = ok
+                    sem.signal()
+                }
+            }
+            _ = sem.wait(timeout: .now() + 5)
+            return jsonResult(["ok": opened, "url": urlStr], isError: !opened)
+
+        case "run_command":
+            guard let cmd = args["command"] as? String, !cmd.isEmpty else {
+                return textResult("Missing command", isError: true)
+            }
+            return runShellCommand(cmd)
+
+        default:
+            return textResult("Unknown tool: \(name)", isError: true)
+        }
+    }
+
+    private func readDiagnosticsArray(for project: NXProject) -> [[String: Any]] {
+        let db = DebugDatabase.getDatabase(ofPath: project.cacheURL.appendingPathComponent("debug.json").path)
+        var out: [[String: Any]] = []
+        for obj in db.debugObjects {
+            for item in obj.debugItems {
+                var entry: [String: Any] = [
+                    "file": obj.title,
+                    "message": item.message,
+                    "severity": "\(item.severity)"
+                ]
+                if item.sourceLocation.isValid.boolValue {
+                    entry["line"] = item.sourceLocation.line
+                    entry["column"] = item.sourceLocation.column
+                }
+                out.append(entry)
+            }
+        }
+        return out
+    }
+
+    private func runShellCommand(_ command: String) -> [String: Any] {
+        let shells = ["/var/jb/bin/sh", "/var/jb/usr/bin/sh", "/bin/sh"]
+        guard let shell = shells.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return textResult("No executable shell found on device", isError: true)
+        }
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else {
+            return textResult("pipe() failed", isError: true)
+        }
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO)
+        posix_spawn_file_actions_addclose(&actions, fds[0])
+        posix_spawn_file_actions_addclose(&actions, fds[1])
+
+        let args = [shell, "-c", command]
+        var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+        cArgs.append(nil)
+        defer {
+            cArgs.forEach { if let p = $0 { free(p) } }
+            posix_spawn_file_actions_destroy(&actions)
+        }
+
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, shell, &actions, nil, &cArgs, nil)
+        close(fds[1])
+        guard rc == 0 else {
+            close(fds[0])
+            return textResult("posix_spawn failed (\(rc))", isError: true)
+        }
+
+        var output = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(fds[0], &buf, buf.count)
+            if n <= 0 { break }
+            output.append(buf, count: n)
+        }
+        close(fds[0])
+
+        var status: Int32 = 0
+        _ = waitpid(pid, &status, 0)
+        let exitCode = (status >> 8) & 0xff
+        let outStr = String(decoding: output, as: UTF8.self)
+        return jsonResult(["exit_code": exitCode, "output": outStr], isError: exitCode != 0)
+    }
+}

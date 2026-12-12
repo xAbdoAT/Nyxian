@@ -72,6 +72,7 @@ import UIKit
         self.navigationItem.setRightBarButtonItems([createItem, importItem], animated: false)
         
         ForkSDKPatches.apply()
+        NXMCPServer.shared.startIfEnabled()
         reloadProjectsFromDisk()
     }
 

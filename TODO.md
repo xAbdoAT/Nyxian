@@ -6,7 +6,8 @@
 - [x] **Safe Editor Tools**: Find & Replace (`UIFindInteraction` + toolbar button), Search in Project, Open Quickly, Format Document (`⌘I` + toolbar button), Go to Line (`⌘L`).
 
 ## Next Major Milestone
-- [ ] **PC-Side MCP Server**: Replace the old `emexede` SSH CLI (`nyxian_dev.py`) + ntfy workflow with an MCP server so AI agents on PC can inspect, edit, build, and read logs from Nyxian cleanly (using `kosaai/nyxian` `NXMCPServer.swift` and `sr-hawk` `nyxian://build` as references).
+- [x] **PC-Side & In-App MCP Server**: Implemented `NXMCPServer.swift` (HTTP JSON-RPC 2.0, port `8377`, Bearer token, 27 tools covering projects, files, build/run/export, diagnostics, TrollStore install/launch/kill, screenshot, crash logs, clipboard, shell), standalone `MCPServerViewController` in Settings (auto-persisted & auto-started on launch), and unified PC bridge `Tools/nyxian-mcp/nyxian_mcp.py`.
+- [ ] **MCP Phase 2 Enhancements**: Streaming SSE build logs, `zrrt/TrollAgent`-style network/MITM capture tools, and `MobAI-App/ios-builder` remote Xcode fallback if needed.
 
 ## Deferred / Skipped for Now (Revisit Only If Needed)
 - [ ] **Full Swift/Clang Code Auto-Complete** (`doctoralvarez` 1.4–1.5, `libswiftIDE` + `ASTUnit::CodeComplete`): deferred to avoid heavy AST memory/CPU spikes on iPhone XS (A12).
