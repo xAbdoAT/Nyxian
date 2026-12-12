@@ -279,7 +279,7 @@ class UIDebugViewController: UITableViewController {
         for obj in sortedDebugObjects where !obj.debugItems.isEmpty {
             let fileName = (obj.title as NSString).lastPathComponent
             for item in obj.debugItems {
-                let loc = item.sourceLocation.isValid ? ":\(item.sourceLocation.line):\(item.sourceLocation.column)" : ""
+                let loc = item.sourceLocation.isValid.boolValue ? ":\(item.sourceLocation.line):\(item.sourceLocation.column)" : ""
                 lines.append("\(fileName)\(loc): \(item.message)")
             }
         }
@@ -293,7 +293,7 @@ class UIDebugViewController: UITableViewController {
         guard indexPath.row < obj.debugItems.count else { return nil }
         let item = obj.debugItems[indexPath.row]
         let fileName = (obj.title as NSString).lastPathComponent
-        let loc = item.sourceLocation.isValid ? ":\(item.sourceLocation.line):\(item.sourceLocation.column)" : ""
+        let loc = item.sourceLocation.isValid.boolValue ? ":\(item.sourceLocation.line):\(item.sourceLocation.column)" : ""
         let text = "\(fileName)\(loc): \(item.message)"
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
