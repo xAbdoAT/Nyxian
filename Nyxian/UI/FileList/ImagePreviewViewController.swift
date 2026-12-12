@@ -283,9 +283,9 @@ class ImagePreviewViewController: UIViewController, UIScrollViewDelegate {
 
     @objc private func image(_ image: UIImage, didFinishSavingWithError error: Error?, contextInfo: UnsafeRawPointer) {
         if let error = error {
-            NotificationServer.NotifyUser(level: .error, notification: "Failed to save: \(error.localizedDescription)")
+            NXAlertDiagnosticPresenter.notifyUser(with: .error, withMessage: "Failed to save: \(error.localizedDescription)", withDelay: 0.0)
         } else {
-            NotificationServer.NotifyUser(level: .note, notification: "Saved to Photos!")
+            NXAlertDiagnosticPresenter.notifyUser(with: .note, withMessage: "Saved to Photos!", withDelay: 0.0)
         }
     }
 
