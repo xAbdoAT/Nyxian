@@ -704,7 +704,9 @@ func share(url: URL, remove: Bool = false) {
 
         topController.present(activityViewController, animated: true)
     }
+}
 
+extension FileListViewController {
     func presentQuickOpen() {
         guard let rootURL = project?.url else { return }
         let vc = ForkProjectLookupViewController(mode: .quickOpen, project: project, rootURL: rootURL) { [weak self] url, line in
