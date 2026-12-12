@@ -79,6 +79,17 @@
         _bundleid = [self.dictionary objectForKey:@"NXBundleIdentifier" withDefaultObject:[NSString stringWithFormat:@"app.nyxian.%@.%@", [[NXUser shared] username], [self executable]]];
         _deploymentTarget = [self.dictionary objectForKey:@"NXDeploymentTarget" withDefaultObject:@"25.0"];
         _outputPath = [self.dictionary varObjectForKey:@"NXOutputPath"];
+        if(_schemeKind == NXProjectSchemeKindApp)
+        {
+            id rawOutputPath = [self.dictionary objectForKey:@"NXOutputPath"];
+            if([rawOutputPath isKindOfClass:[NSString class]] &&
+               [(NSString *)rawOutputPath isEqualToString:@"$(CACHEROOT)/Payload/$(NXDisplayName).app/$(NXExecutable)"])
+            {
+                [self.dictionary setObject:@"$(CACHEROOT)/Payload/$(NXExecutable).app/$(NXExecutable)" forKey:@"NXOutputPath"];
+                [self save];
+                _outputPath = [self.dictionary varObjectForKey:@"NXOutputPath"];
+            }
+        }
         _signMachOWithNyxianEntitlements = [self.dictionary booleanForKey:@"NXSignMachOWithNyxianEntitlements" withDefaultValue:YES];
         _linkFrameworksAutomatically = [self.dictionary booleanForKey:@"NXLinkFrameworksAutomatically" withDefaultValue:NO];
         
@@ -272,7 +283,7 @@
                 @"NXBundleInfo": appBundleInfo,
                 @"NXBundleVersion": @"1.0",
                 @"NXBundleShortVersion": @"1.0",
-                @"NXOutputPath": @"$(CACHEROOT)/Payload/$(NXDisplayName).app/$(NXExecutable)"
+                @"NXOutputPath": @"$(CACHEROOT)/Payload/$(NXExecutable).app/$(NXExecutable)"
             }];
             break;
         case NXProjectSchemeKindUtility:
