@@ -33,7 +33,12 @@ extension NXBuilder: MDKPhaseRunnerDelegate {
         let ok: Bool
         if self.useRemoteServiceIfAvailable,
             let remoteCompiler = self.remoteCompiler {
-            ok = remoteCompiler.execute(job, with: &localDiags, withMainSource: &localSource)
+            let remoteOK = remoteCompiler.execute(job, with: &localDiags, withMainSource: &localSource)
+            if !remoteOK, (localDiags == nil || (localDiags?.count ?? 0) == 0) {
+                ok = job.execute(withOutDiagnostics: &localDiags, withOutMainSource: &localSource)
+            } else {
+                ok = remoteOK
+            }
         } else {
             ok = job.execute(withOutDiagnostics: &localDiags, withOutMainSource: &localSource)
         }
@@ -61,14 +66,20 @@ extension NXBuilder: MDKPhaseRunnerDelegate {
                 withResultingDiagnostics diagnostics: [MDKDiagnostic]?,
                 withMainSource mainSource: String?,
                 wasSuccessful success: Bool) {
-        if let diagnostics = diagnostics,
-           let mainSource = mainSource {
-            self.database.removeFileDebug(ofPath: mainSource)
-            if job.type == .linker {
-                self.database.addDiagnosticMessages(title: "Linker", items: diagnostics, clearPrevious: true)
+        if let diagnostics = diagnostics, !diagnostics.isEmpty {
+            if let mainSource = mainSource {
+                self.database.removeFileDebug(ofPath: mainSource)
+                if job.type == .linker {
+                    self.database.addDiagnosticMessages(title: "Linker", items: diagnostics, clearPrevious: true)
+                } else {
+                    self.database.appendDebug(originatorPath: mainSource, synItems: diagnostics)
+                }
             } else {
-                self.database.appendDebug(originatorPath: mainSource, synItems: diagnostics)
+                let title = job.type == .linker ? "Linker" : "Compiler"
+                self.database.addDiagnosticMessages(title: title, items: diagnostics, clearPrevious: false)
             }
+        } else if let mainSource = mainSource {
+            self.database.removeFileDebug(ofPath: mainSource)
         }
     }
 }

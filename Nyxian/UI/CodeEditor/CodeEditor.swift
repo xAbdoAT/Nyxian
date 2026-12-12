@@ -180,7 +180,7 @@ class CodeEditorViewController: UIViewController, NXDocumentDelegate {
         }
         
         self.textView.lineHeightMultiplier = 1.3
-        self.textView.keyboardType = .asciiCapable
+        self.textView.keyboardType = .default
         self.textView.smartQuotesType = .no
         self.textView.smartDashesType = .no
         self.textView.smartInsertDeleteType = .no
@@ -323,6 +323,33 @@ class CodeEditorViewController: UIViewController, NXDocumentDelegate {
 
             self.textView.contentOffset = CGPoint(x: 0, y: clampedOffsetY)
             self.flashLine(rect: rect)
+        }
+    }
+
+    func scrollSelectionAboveKeyboardIfNeeded() {
+        guard textView.isFirstResponder,
+              textView.adjustedContentInset.bottom > 0,
+              let range = textView.selectedTextRange else { return }
+
+        DispatchQueue.main.async {
+            let caretRect = self.textView.caretRect(for: range.end)
+            guard !caretRect.isNull, !caretRect.isEmpty else { return }
+
+            let inset = self.textView.adjustedContentInset
+            let visibleRect = CGRect(
+                x: self.textView.contentOffset.x + inset.left,
+                y: self.textView.contentOffset.y + inset.top,
+                width: self.textView.bounds.width - inset.left - inset.right,
+                height: self.textView.bounds.height - inset.top - inset.bottom
+            ).insetBy(dx: 0, dy: 12)
+
+            guard !visibleRect.contains(caretRect) else { return }
+
+            let targetOffsetY = caretRect.midY - (visibleRect.height * 0.65)
+            let maxOffsetY = max(self.textView.contentSize.height + inset.bottom - self.textView.bounds.height, -inset.top)
+            let clampedOffsetY = max(min(targetOffsetY, maxOffsetY), -inset.top)
+
+            self.textView.setContentOffset(CGPoint(x: self.textView.contentOffset.x, y: clampedOffsetY), animated: true)
         }
     }
 
@@ -563,6 +590,7 @@ class CodeEditorViewController: UIViewController, NXDocumentDelegate {
         
         textView.contentInset.bottom = bottomInset
         textView.verticalScrollIndicatorInsets.bottom = bottomInset
+        scrollSelectionAboveKeyboardIfNeeded()
     }
 
     @objc func keyboardWillHide(notification: NSNotification) {

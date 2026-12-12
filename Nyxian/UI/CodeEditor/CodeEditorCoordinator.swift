@@ -81,6 +81,7 @@ class CodeEditorCoordinator: NSObject, TextViewDelegate {
         if(!textView.text.isEmpty) {
             self.parent?.document?.updateChangeCount(.done)
         }
+        self.parent?.scrollSelectionAboveKeyboardIfNeeded()
         guard self.parent?.languageServer != nil else { return }
         if !self.isInvalidated {
             self.isInvalidated = true
@@ -109,6 +110,7 @@ class CodeEditorCoordinator: NSObject, TextViewDelegate {
     var isAutoIndenting = false
     
     func textViewDidChangeSelection(_ textView: TextView) {
+        self.parent?.scrollSelectionAboveKeyboardIfNeeded()
         if self.isInvalidated {
             self.debounce?.debounce()
         }

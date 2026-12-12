@@ -215,8 +215,8 @@ fallback_no_multithreading:
 - (void)runPhasesWithCompletion:(void (^ _Nonnull)(BOOL success, BOOL terminated))completion
 {
     __weak typeof(self) weakSelf = self;
-    dispatch_queue_t backgroundQueue = dispatch_get_global_queue(QOS_CLASS_BACKGROUND, 0);
-    dispatch_async(backgroundQueue, ^{
+    dispatch_queue_t buildQueue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    dispatch_async(buildQueue, ^{
         if(completion == nil)
         {
             return;

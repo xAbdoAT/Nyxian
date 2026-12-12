@@ -54,6 +54,17 @@ Boolean CCLinkerJobExecute(CCJobRef job,
     CFArrayRef argsArray = CCJobCreateArguments(CFGetAllocator(job), job);
     
     llvm::SmallVector<std::string, 64> argStorage = CCArrayToStringVector(argsArray);
+    {
+        // Drop "-mllvm <option>" pairs (e.g. -enable-linkonceodr-outlining from clang's Darwin driver)
+        // which ld64.lld cannot parse without the AArch64 codegen target.
+        llvm::SmallVector<std::string, 64> kept;
+        for(size_t i = 0; i < argStorage.size(); ++i)
+        {
+            if(argStorage[i] == "-mllvm" && i + 1 < argStorage.size()) { ++i; continue; }
+            kept.push_back(std::move(argStorage[i]));
+        }
+        argStorage = std::move(kept);
+    }
     llvm::SmallVector<const char *, 64> Args = StringVectorToCStrings(argStorage);
     
     argStorage.push_back("ld64.lld");   /* have to inject */
