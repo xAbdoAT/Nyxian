@@ -1,0 +1,112 @@
+name: Build Prebuilt Toolchain
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  stage1-build:
+    name: Stage 1 - Fetch & Partial Build (3.5h)
+    runs-on: macos-latest
+    outputs:
+      cache_key: ${{ steps.vars.outputs.cache_key }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set cache key
+        id: vars
+        run: |
+          LLVM_HASH=$(git submodule status LLVM-On-iOS | awk '{print $1}' | tr -d '+-')
+          echo "cache_key=llvm-stage1-${LLVM_HASH}-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Dependencies
+        run: |
+          set -e
+          brew install ldid dpkg libarchive pkgconf cmake openssl ninja
+
+      - name: Fetch LLVM-On-iOS Sources (with retry)
+        run: |
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          for i in 1 2 3; do
+            if (cd LLVM-On-iOS && make swift); then
+              break
+            fi
+            echo "Retrying LLVM-On-iOS fetch ($i/3)..."
+            sleep 10
+          done
+
+      - name: Partial Build (up to 3h 20m)
+        run: |
+          cd LLVM-On-iOS
+          python3 -c "
+          import subprocess, sys
+          try:
+              subprocess.run(['make', 'all'], timeout=12000, check=True)
+          except subprocess.TimeoutExpired:
+              print('Stage 1 time limit reached cleanly; saving progress for Stage 2.')
+              sys.exit(0)
+          "
+
+      - name: Save Stage 1 Cache
+        uses: actions/cache/save@v4
+        with:
+          path: LLVM-On-iOS
+          key: ${{ steps.vars.outputs.cache_key }}
+
+  stage2-finish:
+    name: Stage 2 - Finish & Publish to ci-toolchain
+    needs: stage1-build
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Dependencies
+        run: |
+          set -e
+          brew install ldid dpkg libarchive pkgconf cmake openssl ninja
+
+      - name: Restore Stage 1 Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: LLVM-On-iOS
+          key: ${{ needs.stage1-build.outputs.cache_key }}
+
+      - name: Finish LLVM-On-iOS Build
+        timeout-minutes: 330
+        run: |
+          cd LLVM-On-iOS
+          make all
+
+      - name: Package & Upload Prebuilt Toolchain Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          mkdir -p dist_toolchain/CoreCompilerSupportLibs
+          cp -r LLVM-On-iOS/CoreCompilerSupportLibs/* dist_toolchain/CoreCompilerSupportLibs/
+          cp -r LLVM-On-iOS/LLVM.xcframework dist_toolchain/CoreCompilerSupportLibs/
+          tar -czf CoreCompilerSupportLibs-6.4.0.tar.gz -C dist_toolchain CoreCompilerSupportLibs
+
+          curl -sL https://github.com/opa334/ldid/releases/latest/download/ldid -o ldid
+          curl -sL https://github.com/opa334/TrollStore/releases/latest/download/TrollStore.tar -o TrollStore.tar
+
+          if gh release view ci-toolchain >/dev/null 2>&1; then
+            gh release upload ci-toolchain CoreCompilerSupportLibs-6.4.0.tar.gz ldid TrollStore.tar --clobber
+          else
+            gh release create ci-toolchain CoreCompilerSupportLibs-6.4.0.tar.gz ldid TrollStore.tar \
+              --title "Nyxian CI Prebuilt Toolchain (Swift 6.4.0)" \
+              --notes "Prebuilt Swift 6.4.0 CoreCompilerSupportLibs + LLVM.xcframework, ldid, and TrollStore.tar for fast CI builds."
+          fi
+
+          gh workflow run build.yml --ref main || true

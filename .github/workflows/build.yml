@@ -37,30 +37,26 @@ jobs:
         with:
           path: |
             Frameworks/CoreCompiler/CoreCompilerSupportLibs
-            LLVM-On-iOS/CoreCompilerSupportLibs
-            LLVM-On-iOS/LLVM.xcframework
           key: ${{ runner.os }}-corecompiler-${{ env.LLVM_HASH }}-${{ hashFiles('.gitmodules') }}
+
+      - name: Download Prebuilt Swift 6.4.0 Toolchain
+        if: steps.cache-corecompiler.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          URL="https://github.com/xAbdoAT/Nyxian/releases/download/ci-toolchain/CoreCompilerSupportLibs-6.4.0.tar.gz"
+          echo "Downloading prebuilt toolchain from $URL..."
+          curl -fL "$URL" -o CoreCompilerSupportLibs-6.4.0.tar.gz
+          mkdir -p Frameworks/CoreCompiler
+          tar -xzf CoreCompilerSupportLibs-6.4.0.tar.gz -C Frameworks/CoreCompiler
+          rm -f CoreCompilerSupportLibs-6.4.0.tar.gz
 
       - name: Install Dependencies
         run: |
           set -e
-          brew install ldid dpkg libarchive pkgconf cmake openssl ninja
-
-      - name: Fetch LLVM-On-iOS Sources (with retry)
-        if: steps.cache-corecompiler.outputs.cache-hit != 'true'
-        run: |
-          git config --global http.version HTTP/1.1
-          git config --global http.postBuffer 524288000
-          for i in 1 2 3; do
-            if (cd LLVM-On-iOS && make swift); then
-              break
-            fi
-            echo "Retrying LLVM-On-iOS fetch ($i/3)..."
-            sleep 10
-          done
+          brew install ldid dpkg libarchive
 
       - name: Build Nyxian
-        timeout-minutes: 1200
+        timeout-minutes: 60
         run: |
           set -e
           CHECK_DEPS=0 make all
