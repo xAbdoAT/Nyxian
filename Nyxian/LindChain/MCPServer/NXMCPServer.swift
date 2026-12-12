@@ -554,7 +554,7 @@ final class NXMCPServer: NSObject {
             let langStr = (args["language"] as? String ?? "swift").lowercased()
             let lang: NXProjectLanguageKind = (langStr == "objc") ? .objectiveC : (langStr == "cxx" || langStr == "cpp" ? .CXX : (langStr == "c" ? .C : .swift))
             let ifaceStr = (args["interface"] as? String ?? "swiftui").lowercased()
-            let iface: NXProjectInterfaceKind = (ifaceStr == "uikit") ? .UIKit : .swiftUI
+            let iface: NXProjectInterfaceKind = (ifaceStr == "uikit") ? .uiKit : .swiftUI
 
             guard let project = NXProject.createProject(
                 at: projectsRootURL(),
@@ -966,7 +966,7 @@ final class NXMCPServer: NSObject {
     private func readDiagnosticsArray(for project: NXProject) -> [[String: Any]] {
         let db = DebugDatabase.getDatabase(ofPath: project.cacheURL.appendingPathComponent("debug.json").path)
         var out: [[String: Any]] = []
-        for obj in db.debugObjects {
+        for (_, obj) in db.debugObjects {
             for item in obj.debugItems {
                 var entry: [String: Any] = [
                     "file": obj.title,
