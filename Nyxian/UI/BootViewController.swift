@@ -808,15 +808,54 @@ private func runRomOperation(_ c: NXRecoveryViewController, returnToMenu: Bool =
     }
 }
 
+private func isTrollStoreAvailableInBootloader() -> Bool {
+    let containerPath = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
+    let markerPath = (containerPath as NSString).appendingPathComponent("_TrollStore")
+    let bundledHelper = (Bundle.main.bundlePath as NSString).appendingPathComponent("trollstorehelper")
+    return FileManager.default.fileExists(atPath: markerPath) &&
+        (FileManager.default.fileExists(atPath: bundledHelper) || FileManager.default.fileExists(atPath: "/Applications/TrollStore.app/trollstorehelper"))
+}
+
+private func isTrollStoreModeActive() -> Bool {
+    guard isTrollStoreAvailableInBootloader() else { return false }
+    return UserDefaults.standard.object(forKey: "LDEUseTrollStoreInstall") as? Bool ?? true
+}
+
+private func ldidSignMachOAtPath(_ path: String) throws {
+    let ldidPath = (Bundle.main.bundlePath as NSString).appendingPathComponent("ldid")
+    guard FileManager.default.fileExists(atPath: ldidPath) else {
+        throw romError("Bundled ldid missing for TrollStore ROM signing")
+    }
+    chmod(ldidPath, 0o755)
+    var pid: pid_t = 0
+    let args = [ldidPath, "-S", path]
+    var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
+    cArgs.append(nil)
+    defer { cArgs.forEach { if let p = $0 { free(p) } } }
+    let spawnRet = posix_spawn(&pid, ldidPath, nil, nil, &cArgs, nil)
+    guard spawnRet == 0 else {
+        throw romError("Failed to spawn ldid (\(spawnRet))")
+    }
+    var status: Int32 = 0
+    _ = waitpid(pid, &status, 0)
+    let exitCode = (status >> 8) & 0xff
+    guard exitCode == 0 else {
+        throw romError("ldid failed with exit code \(exitCode) for \(path)")
+    }
+}
+
 private func runRomGeneric(_ relative: String, symbol: String, slot: URL, verifiedFlash: Bool = false, onLine: @escaping (String) -> Void) throws {
     dispatchPrecondition(condition: .notOnQueue(.main))
-    let signing = try currentBootSigningIdentity()
-    if !verifiedFlash {
-        try refreshROMSigningIfNeeded(slot, identity: signing)
-        var trustError: NSError?
-        guard NXROMDeviceVerifyRelease(slot.path, &trustError),
-              NXROMDeviceCheckRollback(slot.path, false, &trustError) else {
-            throw trustError ?? romError("ROM integrity or rollback verification failed")
+    let isTSSlot = FileManager.default.fileExists(atPath: slot.appendingPathComponent(".trollstore_signed").path) && isTrollStoreModeActive()
+    if !isTSSlot {
+        let signing = try currentBootSigningIdentity()
+        if !verifiedFlash {
+            try refreshROMSigningIfNeeded(slot, identity: signing)
+            var trustError: NSError?
+            guard NXROMDeviceVerifyRelease(slot.path, &trustError),
+                  NXROMDeviceCheckRollback(slot.path, false, &trustError) else {
+                throw trustError ?? romError("ROM integrity or rollback verification failed")
+            }
         }
     }
     let url = try slotFile(relative, in: slot)
@@ -982,7 +1021,8 @@ private func loadSlot(loadSuperslotForcefully: Bool) -> SlotLoadResult {
     let image: URL
     let name: String
     
-    let romsAllowed = NXDeviceHasUniqueID()
+    let isTSSlot = fm.fileExists(atPath: slot.appendingPathComponent(".trollstore_signed").path) && isTrollStoreModeActive()
+    let romsAllowed = NXDeviceHasUniqueID() || isTSSlot
     if fm.fileExists(atPath: manifestURL.path), !loadSuperslotForcefully, !romsAllowed {
         bootLog("bootloader: slot \(activeSlotName()) not booted: no UniqueID")
     }
@@ -990,23 +1030,25 @@ private func loadSlot(loadSuperslotForcefully: Bool) -> SlotLoadResult {
        !loadSuperslotForcefully,
        romsAllowed {
         do {
-            guard let signing else {
-                throw romError("No signing certificate configured")
-            }
-            var trustError: NSError?
-            try refreshROMSigningIfNeeded(slot, identity: signing)
             let manifest = try ROMManifest(manifestPlistURL: manifestURL)
             guard manifest.isHostCompatible else { throw romError("ROM requires \(manifest.hostRequirement)") }
             image = try slotFile(manifest.executable, in: slot)
             guard fm.fileExists(atPath: image.path) else { throw romError("ROM executable missing") }
-            guard NXROMDeviceCommitRollback(slot.path, &trustError) else {
-                throw trustError ?? romError("ROM rollback protection failed")
-            }
-            guard NXROMDeviceCheckRevocation(slot.path, &trustError) else {
-                throw trustError ?? romError("ROM release was revoked")
-            }
-            guard NXROMDeviceCheckTicket(slot.path, &trustError) else {
-                throw trustError ?? romError("ROM has no valid install ticket for this device")
+            if !isTSSlot {
+                guard let signing else {
+                    throw romError("No signing certificate configured")
+                }
+                var trustError: NSError?
+                try refreshROMSigningIfNeeded(slot, identity: signing)
+                guard NXROMDeviceCommitRollback(slot.path, &trustError) else {
+                    throw trustError ?? romError("ROM rollback protection failed")
+                }
+                guard NXROMDeviceCheckRevocation(slot.path, &trustError) else {
+                    throw trustError ?? romError("ROM release was revoked")
+                }
+                guard NXROMDeviceCheckTicket(slot.path, &trustError) else {
+                    throw trustError ?? romError("ROM has no valid install ticket for this device")
+                }
             }
             name = manifest.name
         } catch {
@@ -1084,6 +1126,17 @@ private func bootConfigItems() -> [NXRecoveryItem] {
         if let c, let entitlements { recoveryShowEntitlements(c, settingsItem: entitlements) }
     }
     items.append(entitlements)
+    items.append(NXRecoveryItem(title: "Signing Mode: \(isTrollStoreAvailableInBootloader() ? (isTrollStoreModeActive() ? "TrollStore (ldid)" : "Certificate") : "Certificate (TrollStore unavailable)")") { c in
+        guard let c else { return }
+        guard isTrollStoreAvailableInBootloader() else {
+            c.recoveryLog("TrollStore not detected; using Certificate mode.")
+            return
+        }
+        let next = !isTrollStoreModeActive()
+        UserDefaults.standard.set(next, forKey: "LDEUseTrollStoreInstall")
+        reload(c)
+        c.recoveryLog("Signing Mode set to \(next ? "TrollStore (ldid)" : "Certificate").")
+    })
     items.append(NXRecoveryItem(title: "Signing Certificate…") { c in
         guard let c else { return }
         activeSettingsSigningImporter = BootSigningImportController(
@@ -1647,8 +1700,10 @@ func recoveryShowUnflash(recoveryController c: NXRecoveryViewController) {
     )
 }
 
-private func signROMFiles(_ files: [ROMPath], slot: URL, identity: BootSigningIdentity, log: RomLog?) throws {
-    try validateBootSigningSnapshot(identity)
+private func signROMFiles(_ files: [ROMPath], slot: URL, identity: BootSigningIdentity?, log: RomLog?) throws {
+    if let identity {
+        try validateBootSigningSnapshot(identity)
+    }
     let fm = FileManager.default
     if !files.isEmpty {
         log?.info("signing files")
@@ -1656,8 +1711,12 @@ private func signROMFiles(_ files: [ROMPath], slot: URL, identity: BootSigningId
             let path = try slotFile(file.path, in: slot)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path.path)
             guard trust_remove_blob(path.path) == KERN_SUCCESS else { throw romError("Could not remove old signing metadata from \(file.path)") }
-            guard NXSignMachOWithIdentity(slot.appendingPathComponent(file.path), identity.profile, identity.certificate, identity.password) else {
-                throw romError("failed to sign \(file.path)")
+            if let identity {
+                guard NXSignMachOWithIdentity(slot.appendingPathComponent(file.path), identity.profile, identity.certificate, identity.password) else {
+                    throw romError("failed to sign \(file.path)")
+                }
+            } else {
+                try ldidSignMachOAtPath(slot.appendingPathComponent(file.path).path)
             }
             log?.info("signed \(file.path)")
         }
@@ -1686,7 +1745,9 @@ private func signROMFiles(_ files: [ROMPath], slot: URL, identity: BootSigningId
             try fm.setAttributes([.posixPermissions: file.permission], ofItemAtPath: slot.appendingPathComponent(file.path).path)
         }
     }
-    try validateBootSigningSnapshot(identity)
+    if let identity {
+        try validateBootSigningSnapshot(identity)
+    }
 }
 
 private func refreshROMSigningIfNeeded(_ slot: URL, identity: BootSigningIdentity) throws {
@@ -1761,10 +1822,16 @@ private func requireOTAIdentity(_ identifier: String) throws {
 }
 
 private func flashROM(archive: URL, slotName: String, log: RomLog, approveRollback: ((String) -> Bool)? = nil, isOTA: Bool = false) throws -> ROMManifest {
-    guard NXDeviceHasUniqueID() else {
-        throw romError("This Nyxian has no UniqueID, so it can't flash or boot ROMs. Install Nyxian with NyxLoader from emexlabs.org.")
+    let tsMode = isTrollStoreModeActive()
+    let signing: BootSigningIdentity?
+    if tsMode {
+        signing = try? currentBootSigningIdentity()
+    } else {
+        guard NXDeviceHasUniqueID() else {
+            throw romError("This Nyxian has no UniqueID, so it can't flash or boot ROMs. Install Nyxian with NyxLoader from emexlabs.org.")
+        }
+        signing = try currentBootSigningIdentity()
     }
-    let signing = try currentBootSigningIdentity()
     let fm = FileManager.default
     let destination = slotURL(slotName)
     var slot = destination
@@ -1891,17 +1958,22 @@ private func flashROM(archive: URL, slotName: String, log: RomLog, approveRollba
     guard fm.fileExists(atPath: entry.path, isDirectory: &entryIsDirectory), !entryIsDirectory.boolValue else {
         throw romError("ROM executable missing after installation")
     }
-    guard NXROMDeviceSeal(slot.path, sealedProof, signing.context, &trustError) else {
-        throw trustError ?? romError("Could not seal the flashed ROM")
+    if let signing {
+        guard NXROMDeviceSeal(slot.path, sealedProof, signing.context, &trustError) else {
+            throw trustError ?? romError("Could not seal the flashed ROM")
+        }
+        guard NXROMDeviceCheckTicket(slot.path, &trustError) else {
+            throw trustError ?? romError("The flashed ROM's install ticket doesn't verify")
+        }
+        guard NXROMDeviceVerifyRelease(slot.path, &trustError) else {
+            throw trustError ?? romError("The installed ROM doesn't match its signed file list")
+        }
+        let committed = manualApproval ? NXROMDeviceManualCommitRollback(slot.path, &trustError) : NXROMDeviceCommitRollback(slot.path, &trustError)
+        guard committed else { throw trustError ?? romError("Could not commit ROM rollback protection") }
+    } else {
+        fm.createFile(atPath: slot.appendingPathComponent(".trollstore_signed").path, contents: Data())
+        log.info("ROM signed with ldid (TrollStore mode)")
     }
-    guard NXROMDeviceCheckTicket(slot.path, &trustError) else {
-        throw trustError ?? romError("The flashed ROM's install ticket doesn't verify")
-    }
-    guard NXROMDeviceVerifyRelease(slot.path, &trustError) else {
-        throw trustError ?? romError("The installed ROM doesn't match its signed file list")
-    }
-    let committed = manualApproval ? NXROMDeviceManualCommitRollback(slot.path, &trustError) : NXROMDeviceCommitRollback(slot.path, &trustError)
-    guard committed else { throw trustError ?? romError("Could not commit ROM rollback protection") }
     completed = true
     clearPendingOTAAfterFlash(log)
     log.info("authenticated ROM trust cache and security floor committed")

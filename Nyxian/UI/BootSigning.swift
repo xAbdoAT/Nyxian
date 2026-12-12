@@ -57,8 +57,10 @@ func requireBootSigning(showSetup: @escaping (BootSigningImportController) -> Vo
         let containerPath = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
         let markerPath = (containerPath as NSString).appendingPathComponent("_TrollStore")
         let bundledHelper = (Bundle.main.bundlePath as NSString).appendingPathComponent("trollstorehelper")
-        if FileManager.default.fileExists(atPath: markerPath) &&
-            (FileManager.default.fileExists(atPath: bundledHelper) || FileManager.default.fileExists(atPath: "/Applications/TrollStore.app/trollstorehelper")) {
+        let tsAvailable = FileManager.default.fileExists(atPath: markerPath) &&
+            (FileManager.default.fileExists(atPath: bundledHelper) || FileManager.default.fileExists(atPath: "/Applications/TrollStore.app/trollstorehelper"))
+        let tsEnabled = tsAvailable && (UserDefaults.standard.object(forKey: "LDEUseTrollStoreInstall") as? Bool ?? true)
+        if tsEnabled {
             DispatchQueue.main.async {
                 completion()
             }
