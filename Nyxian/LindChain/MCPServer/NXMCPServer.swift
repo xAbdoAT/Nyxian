@@ -19,13 +19,98 @@ final class NXMCPServer: NSObject {
     static let portKey = "NXMCPPort"
     static let tokenKey = "NXMCPToken"
     static let keepAwakeKey = "NXMCPKeepAwake"
+    static let debugLoggingKey = "NXMCPDebugLogging"
     static let didChangeNotification = Notification.Name("NXMCPServerDidChange")
 
     private let queue = DispatchQueue(label: "com.nyxian.mcp.server", qos: .userInitiated)
+    private let logLock = NSLock()
     private var listener: NWListener?
     private(set) var isRunning: Bool = false
     private(set) var lastError: String?
     private(set) var lastBuildSummary: [String: Any] = [:]
+
+    var isDebugLoggingEnabled: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.debugLoggingKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.debugLoggingKey)
+            if newValue {
+                debugLog("Debug logging enabled")
+            }
+            notifyChange()
+        }
+    }
+
+    var debugLogURL: URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return docs.appendingPathComponent("mcp-debug.log")
+    }
+
+    func debugLog(_ message: String) {
+        guard isDebugLoggingEnabled else { return }
+        let df = ISO8601DateFormatter()
+        let line = "[\(df.string(from: Date()))] \(message)\n"
+        logLock.lock()
+        defer { logLock.unlock() }
+        let url = debugLogURL
+        if let fh = try? FileHandle(forWritingTo: url) {
+            fh.seekToEndOfFile()
+            if let data = line.data(using: .utf8) { fh.write(data) }
+            try? fh.close()
+        } else {
+            try? line.data(using: .utf8)?.write(to: url, options: .atomic)
+        }
+    }
+
+    func readDebugLog(maxBytes: Int = 65536) -> String {
+        logLock.lock()
+        defer { logLock.unlock() }
+        guard let data = try? Data(contentsOf: debugLogURL) else {
+            return "No debug logs recorded yet."
+        }
+        let slice = data.suffix(maxBytes)
+        return String(decoding: slice, as: UTF8.self)
+    }
+
+    func clearDebugLogs() {
+        logLock.lock()
+        defer { logLock.unlock() }
+        try? FileManager.default.removeItem(at: debugLogURL)
+    }
+
+    func registeredTools() -> [[String: Any]] {
+        return toolDefinitions()
+    }
+
+    func aiFirstRunPrompt() -> String {
+        let ip = Self.localIPAddress() ?? "127.0.0.1"
+        let endpoint = "http://\(ip):\(port)/mcp"
+        let tools = toolDefinitions()
+        let toolLines = tools.compactMap { t -> String? in
+            guard let name = t["name"] as? String, let desc = t["description"] as? String else { return nil }
+            return "- `\(name)`: \(desc)"
+        }.joined(separator: "\n")
+
+        return """
+        You are connected to **NyxianMCP** running on my iPhone (iOS \(UIDevice.current.systemVersion)).
+
+        ### Connection Details
+        - **Endpoint:** `\(endpoint)`
+        - **Health check:** `GET http://\(ip):\(port)/health`
+        - **Auth header:** `Authorization: Bearer \(token)`
+        - **USB alternative:** Run `iproxy \(port) \(port)` on PC and connect to `http://127.0.0.1:\(port)/mcp`.
+        - **PC Bridge:** `Tools/nyxian-mcp/nyxian_mcp.py` (set `NYXIAN_MCP_URL` and `NYXIAN_MCP_TOKEN`).
+
+        ### Recommended Workflow
+        1. Call `list_projects` to inspect existing apps or `create_project` to start one.
+        2. Use `list_files`, `read_file`, `write_file`, `patch_file`, and `search_in_project` to edit code.
+        3. Call `build_project` (`type: "run"`) to compile, sign, install, and launch on device.
+        4. Call `get_diagnostics`, `screenshot`, `get_crash_logs` / `read_crash_log` to verify and debug.
+
+        ### Available Tools (\(tools.count))
+        \(toolLines)
+        """
+    }
 
     private override init() {
         super.init()
@@ -287,6 +372,7 @@ final class NXMCPServer: NSObject {
         let auth = req.headers["authorization"] ?? ""
         let expected = "Bearer \(token)"
         guard auth == expected else {
+            debugLog("401 Unauthorized \(req.method) \(req.path)")
             sendHTTPResponse(on: connection, status: "401 Unauthorized", body: Data("{\"error\":\"Unauthorized\"}".utf8))
             return
         }
@@ -334,7 +420,11 @@ final class NXMCPServer: NSObject {
             }
             let args = params["arguments"] as? [String: Any] ?? [:]
             DispatchQueue.global(qos: .userInitiated).async {
+                let start = CFAbsoluteTimeGetCurrent()
                 let response = self.executeTool(name: name, args: args)
+                let ms = Int((CFAbsoluteTimeGetCurrent() - start) * 1000)
+                let isErr = (response["isError"] as? Bool) ?? false
+                self.debugLog("tool=\(name) duration=\(ms)ms error=\(isErr)")
                 self.sendJSONRPCResult(on: connection, id: id ?? NSNull(), result: response)
             }
 
