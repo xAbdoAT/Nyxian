@@ -60,6 +60,11 @@ fileprivate func errorFallback(title: String, message: String) {
 }
 
 func checkSigningSetup(completionHandler: @escaping (Bool) -> Void = { _ in }, showAlert: Bool = true) {
+    if NXTrollStoreSupport.useTrollStoreMode() {
+        completionHandler(true)
+        return
+    }
+
     if !NXApplicationState.extensionExists {
         if showAlert {
             errorFallback(title: "Extension Not Found", message: """

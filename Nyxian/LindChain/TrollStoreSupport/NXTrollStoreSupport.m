@@ -187,6 +187,9 @@ static int NXSpawnRoot(NSString *path, NSArray *args, NSString **stdOut, NSStrin
     if (![self isTrollStoreAvailable]) {
         return NO;
     }
+    if ([NSUserDefaults.standardUserDefaults objectForKey:NXUseTrollStoreDefaultsKey] == nil) {
+        return YES;
+    }
     return [NSUserDefaults.standardUserDefaults boolForKey:NXUseTrollStoreDefaultsKey];
 }
 

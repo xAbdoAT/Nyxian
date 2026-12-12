@@ -94,7 +94,12 @@ import UIKit
         let hostingController = UIHostingController(rootView: view)
         hostingController.modalPresentationStyle = .pageSheet
         if let sheet = hostingController.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            sheet.detents = [
+                .custom(identifier: .init("templateFit")) { context in
+                    min(560, context.maximumDetentValue)
+                },
+                .large()
+            ]
             sheet.prefersGrabberVisible = true
         }
         hostingController.view.backgroundColor = LDETheme.currentTheme!.backgroundColor;

@@ -291,7 +291,7 @@ class FileListViewController: NXUITableViewController, UIDocumentPickerDelegate 
         // Project Roots Menu in case its the root of the project obviously
         if !self.isSublink, UIDevice.current.userInterfaceIdiom != .pad, let project = self.project {
             var projectMenuElements: [UIMenuElement] = []
-            if !NXApplicationState.extensionLessMode {
+            if !NXApplicationState.extensionLessMode || NXTrollStoreSupport.useTrollStoreMode() {
                 projectMenuElements.append(UIAction(title: "Run", image: UIImage(systemName: "play.fill"), handler: { [weak self] _ in
                     guard let self = self else { return }
                     buildProjectWithArgumentUI(targetViewController: self, project: project, buildType: .run) { result, execPath in
