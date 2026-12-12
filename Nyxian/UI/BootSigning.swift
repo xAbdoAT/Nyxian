@@ -54,6 +54,12 @@ func validateBootSigningSnapshot(_ identity: BootSigningIdentity) throws {
 
 func requireBootSigning(showSetup: @escaping (BootSigningImportController) -> Void, completion: @escaping () -> Void) {
     DispatchQueue.global(qos: .userInitiated).async {
+        if NXTrollStoreSupport.isTrollStoreAvailable() {
+            DispatchQueue.main.async {
+                completion()
+            }
+            return
+        }
         importNyxLoaderCertificate()
         do {
             _ = try currentBootSigningIdentity()

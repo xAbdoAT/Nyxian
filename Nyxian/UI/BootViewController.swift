@@ -974,11 +974,7 @@ private func lastDlError() -> String {
 }
 
 private func loadSlot(loadSuperslotForcefully: Bool) -> SlotLoadResult {
-    let signing: BootSigningIdentity
-    do {
-        signing = try currentBootSigningIdentity()
-    }
-    catch { return .failed(error.localizedDescription) }
+    let signing: BootSigningIdentity? = try? currentBootSigningIdentity()
     let fm = FileManager.default
     let slot = flashedSlotURL()
     let manifestURL = slot.appendingPathComponent("manifest.plist")
@@ -994,6 +990,9 @@ private func loadSlot(loadSuperslotForcefully: Bool) -> SlotLoadResult {
        !loadSuperslotForcefully,
        romsAllowed {
         do {
+            guard let signing else {
+                throw romError("No signing certificate configured")
+            }
             var trustError: NSError?
             try refreshROMSigningIfNeeded(slot, identity: signing)
             let manifest = try ROMManifest(manifestPlistURL: manifestURL)
