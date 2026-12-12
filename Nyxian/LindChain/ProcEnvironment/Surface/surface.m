@@ -85,6 +85,12 @@ int ksurface_sethostname(NSString *hostname)
     {
         return -1;
     }
+
+    if(ksurface == NULL)
+    {
+        [[NSUserDefaults standardUserDefaults] setObject:hostname forKey:@"LDEHostname"];
+        return 0;
+    }
     
     host_wrlock();
     klog_log("surface", "setting hostname to \"%s\"", [hostname UTF8String]);
