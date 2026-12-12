@@ -2390,7 +2390,10 @@ class BootViewController: UIViewController {
                 return
             }
             
-            let forceSuperSlot = mode == 1
+            let forceSuperSlot = mode == 1 || UserDefaults.standard.bool(forKey: "NXForceSuperSlotNextBoot")
+            if UserDefaults.standard.bool(forKey: "NXForceSuperSlotNextBoot") {
+                UserDefaults.standard.removeObject(forKey: "NXForceSuperSlotNextBoot")
+            }
             if !forceSuperSlot,
                NXDeviceHasUniqueID(),
                let manifest = slotManifest(activeSlotName()),
@@ -2588,6 +2591,10 @@ class BootViewController: UIViewController {
         recoveryController.recoveryLogError(message)
         recoveryController.recoveryLogError("The bootloader locked its write side for this boot, the recovery cannot run in it.")
         recoveryController.recoveryLog("Reboot boots again. Hold Volume Down while booting for the recovery.")
+        if isTrollStoreModeActive() {
+            UserDefaults.standard.set(true, forKey: "NXForceSuperSlotNextBoot")
+            recoveryController.recoveryLog("Next boot will fall back to SuperSlot.dylib (IDE).")
+        }
         recoveryShowMenu(recoveryController: recoveryController)
         recoveryController.enterConsole()
         recoveryController.finishConsole(selectAction: { _ in restartSelf() }, title: "Reboot", status: "Boot failed")
