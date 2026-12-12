@@ -2002,8 +2002,18 @@ private func initialROMSlotsAreEmpty() -> Bool {
     !slotIsFlashed("A") && !slotIsFlashed("B")
 }
 
+private func isTrollStoreWithoutCert() -> Bool {
+    let containerPath = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
+    let markerPath = (containerPath as NSString).appendingPathComponent("_TrollStore")
+    let bundledHelper = (Bundle.main.bundlePath as NSString).appendingPathComponent("trollstorehelper")
+    let tsAvailable = FileManager.default.fileExists(atPath: markerPath) &&
+        (FileManager.default.fileExists(atPath: bundledHelper) || FileManager.default.fileExists(atPath: "/Applications/TrollStore.app/trollstorehelper"))
+    return tsAvailable && (try? currentBootSigningIdentity()) == nil
+}
+
 private func shouldDownloadInitialROM(mode: Int) -> Bool {
-    mode == 0 && NXDeviceHasUniqueID() && initialROMSlotsAreEmpty()
+    if isTrollStoreWithoutCert() { return false }
+    return mode == 0 && NXDeviceHasUniqueID() && initialROMSlotsAreEmpty()
 }
 
 private func initialROMRollbackApproval(_ c: NXRecoveryViewController, initialInstall: Bool) -> ((String) -> Bool)? {
