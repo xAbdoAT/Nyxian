@@ -113,9 +113,6 @@ class ImagePreviewViewController: UIViewController, UIScrollViewDelegate {
         imageView.translatesAutoresizingMaskIntoConstraints = true
         imageView.contentMode = .scaleAspectFit
         imageView.clipsToBounds = true
-        imageView.layer.cornerRadius = 20
-        imageView.layer.borderWidth = 0.5
-        imageView.layer.borderColor = UIColor.white.withAlphaComponent(0.2).cgColor
         scrollView.addSubview(imageView)
 
         // Metadata badge pill
@@ -138,6 +135,8 @@ class ImagePreviewViewController: UIViewController, UIScrollViewDelegate {
 
             infoContainer.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
             infoContainer.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            infoContainer.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            infoContainer.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
             infoContainer.heightAnchor.constraint(equalToConstant: 32),
 
             infoLabel.leadingAnchor.constraint(equalTo: infoContainer.contentView.leadingAnchor, constant: 14),
@@ -154,6 +153,50 @@ class ImagePreviewViewController: UIViewController, UIScrollViewDelegate {
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
         singleTap.require(toFail: doubleTap)
         view.addGestureRecognizer(singleTap)
+
+        // Interactive swipe-down to dismiss when not zoomed
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDismissPan(_:)))
+        view.addGestureRecognizer(pan)
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { _ in
+            self.hasInitialLayout = false
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+        })
+    }
+
+    @objc private func handleDismissPan(_ gesture: UIPanGestureRecognizer) {
+        guard scrollView.zoomScale <= 1.01 else { return }
+        let translation = gesture.translation(in: view)
+        let velocity = gesture.velocity(in: view)
+
+        switch gesture.state {
+        case .changed:
+            let dy = max(0, translation.y)
+            let progress = min(1.0, dy / 260.0)
+            let scale = 1.0 - (progress * 0.18)
+            scrollView.transform = CGAffineTransform(translationX: translation.x * 0.35, y: dy).scaledBy(x: scale, y: scale)
+            view.backgroundColor = UIColor.black.withAlphaComponent(1.0 - progress * 0.65)
+            infoContainer.alpha = 1.0 - progress
+            navigationController?.navigationBar.alpha = 1.0 - progress
+
+        case .ended, .cancelled:
+            if translation.y > 110 || velocity.y > 700 {
+                dismiss(animated: true)
+            } else {
+                UIView.animate(withDuration: 0.25, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.5) {
+                    self.scrollView.transform = .identity
+                    self.view.backgroundColor = .black
+                    self.infoContainer.alpha = 1.0
+                    self.navigationController?.navigationBar.alpha = 1.0
+                }
+            }
+        default:
+            break
+        }
     }
 
     private func loadImage() {
@@ -186,8 +229,8 @@ class ImagePreviewViewController: UIViewController, UIScrollViewDelegate {
         let boundsSize = scrollView.bounds.size
         guard boundsSize.width > 0, boundsSize.height > 0 else { return }
 
-        let maxAvailableWidth = boundsSize.width - 48
-        let maxAvailableHeight = boundsSize.height - 180
+        let maxAvailableWidth = max(1, boundsSize.width - 16)
+        let maxAvailableHeight = max(1, boundsSize.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom - 90)
 
         let widthRatio = maxAvailableWidth / image.size.width
         let heightRatio = maxAvailableHeight / image.size.height

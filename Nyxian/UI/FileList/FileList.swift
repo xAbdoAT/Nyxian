@@ -598,7 +598,8 @@ class FileListViewController: NXUITableViewController, UIDocumentPickerDelegate 
             } else if ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "heic", "heif", "tiff", "tif"].contains(URL(fileURLWithPath: fileListEntry.path).pathExtension.lowercased()) {
                 let previewVC = ImagePreviewViewController(fileURL: URL(fileURLWithPath: fileListEntry.path))
                 let nav = UINavigationController(rootViewController: previewVC)
-                nav.modalPresentationStyle = .fullScreen
+                nav.modalPresentationStyle = .overFullScreen
+                nav.modalTransitionStyle = .crossDissolve
                 self.present(nav, animated: true)
             } else {
                 if NXApplicationState.fileListRequiresToSendRequests {
