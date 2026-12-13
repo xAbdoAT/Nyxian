@@ -284,7 +284,7 @@ private final class MCPGuideListViewController: NXUITableViewController {
                   }
                 }
 
-                The PC bridge automatically adds pc_git_status, pc_git_pull, pc_git_push, device_screenshot, and device_syslog alongside Nyxian's on-device tools.
+                The PC bridge automatically adds pc_push_project, pc_pull_project, pc_git_status, pc_git_pull, pc_git_push, device_screenshot, and device_syslog alongside Nyxian's on-device tools.
                 """
             ),
             GuidePage(
@@ -300,6 +300,26 @@ private final class MCPGuideListViewController: NXUITableViewController {
                     -H "Authorization: Bearer <TOKEN>" \\
                     -H "Content-Type: application/json" \\
                     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+                """
+            ),
+            GuidePage(
+                title: "5. Recommended AI Workflows",
+                subtitle: "Edit, build, test, reset, and recover",
+                icon: "wand.and.stars",
+                body: """
+                Edit -> Build -> Verify Loop:
+                  1. pc_push_project or write_file / patch_file
+                  2. build_project (type: "run")
+                  3. get_diagnostics & get_build_log
+                  4. screenshot / get_crash_logs / read_crash_log
+
+                Clean-State App Testing:
+                  1. reset_app_data (wipes Documents, Caches, Preferences)
+                  2. restart_app (kills and relaunches fresh)
+
+                Stuck Build Recovery:
+                  1. doctor (checks free space, SDK, TrollStore, shell)
+                  2. clean_cache (scope: "project", "swift", or "all")
                 """
             )
         ]

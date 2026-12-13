@@ -87,6 +87,31 @@ def pc_tools() -> list[dict]:
                 "properties": {"seconds": {"type": "integer", "description": "Capture window in seconds (default 3)"}},
             },
         },
+        {
+            "name": "pc_push_project",
+            "description": "Push all UTF-8 source/config files from a local PC directory to a Nyxian project on iPhone.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "local_dir": {"type": "string"},
+                    "project": {"type": "string", "description": "Target project name, UUID, or bundle_id"},
+                    "allow_config": {"type": "boolean", "description": "Also sync Config/ files (default false)"},
+                },
+                "required": ["local_dir", "project"],
+            },
+        },
+        {
+            "name": "pc_pull_project",
+            "description": "Pull all UTF-8 source/config files from a Nyxian project on iPhone into a local PC directory.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "project": {"type": "string", "description": "Source project name, UUID, or bundle_id"},
+                    "local_dir": {"type": "string"},
+                },
+                "required": ["project", "local_dir"],
+            },
+        },
     ]
 
 
@@ -153,6 +178,67 @@ def handle_pc_tool(name: str, args: dict) -> dict:
             out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
             text = out[-16384:] if out else "(no output)"
         return {"content": [{"type": "text", "text": text}], "isError": False}
+
+    if name == "pc_push_project":
+        local_dir = os.path.abspath(args.get("local_dir", ""))
+        project = args.get("project", "")
+        allow_config = bool(args.get("allow_config", False))
+        if not os.path.isdir(local_dir) or not project:
+            return {"content": [{"type": "text", "text": "Invalid local_dir or project"}], "isError": True}
+        skip_dirs = {".git", ".cache", "Cache", "build", ".DS_Store", "__MACOSX"}
+        pushed = 0
+        errors = []
+        for root, dirs, files in os.walk(local_dir):
+            dirs[:] = [d for d in dirs if d not in skip_dirs]
+            for fn in files:
+                if fn in skip_dirs:
+                    continue
+                full = os.path.join(root, fn)
+                rel = os.path.relpath(full, local_dir).replace("\\", "/")
+                if not allow_config and (rel == "Config" or rel.startswith("Config/")):
+                    continue
+                try:
+                    with open(full, "r", encoding="utf-8") as fh:
+                        content = fh.read()
+                except (UnicodeDecodeError, OSError):
+                    continue
+                res = call_nyxian_mcp("tools/call", {
+                    "name": "write_file",
+                    "arguments": {"project": project, "path": rel, "content": content, "allow_config": allow_config},
+                })
+                if res.get("result", {}).get("isError"):
+                    errors.append(f"{rel}: {res['result']['content']}")
+                else:
+                    pushed += 1
+        return {"content": [{"type": "text", "text": json.dumps({"ok": len(errors) == 0, "pushed": pushed, "errors": errors}, indent=2)}], "isError": len(errors) > 0}
+
+    if name == "pc_pull_project":
+        project = args.get("project", "")
+        local_dir = os.path.abspath(args.get("local_dir", ""))
+        if not project or not local_dir:
+            return {"content": [{"type": "text", "text": "Invalid project or local_dir"}], "isError": True}
+        os.makedirs(local_dir, exist_ok=True)
+        listed = call_nyxian_mcp("tools/call", {"name": "list_files", "arguments": {"project": project}})
+        if listed.get("result", {}).get("isError"):
+            return listed["result"]
+        files = json.loads(listed["result"]["content"][0]["text"]).get("files", [])
+        pulled = 0
+        for entry in files:
+            if entry.get("is_dir"):
+                continue
+            rel = entry.get("path", "")
+            if not rel:
+                continue
+            read_res = call_nyxian_mcp("tools/call", {"name": "read_file", "arguments": {"project": project, "path": rel}})
+            if read_res.get("result", {}).get("isError"):
+                continue
+            text = read_res["result"]["content"][0]["text"]
+            dst = os.path.join(local_dir, rel.replace("/", os.sep))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(dst, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text)
+            pulled += 1
+        return {"content": [{"type": "text", "text": json.dumps({"ok": True, "pulled": pulled, "local_dir": local_dir}, indent=2)}], "isError": False}
 
     return {"content": [{"type": "text", "text": f"Unknown PC tool: {name}"}], "isError": True}
 

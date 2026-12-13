@@ -102,10 +102,10 @@ final class NXMCPServer: NSObject {
         - **PC Bridge:** `Tools/nyxian-mcp/nyxian_mcp.py` (set `NYXIAN_MCP_URL` and `NYXIAN_MCP_TOKEN`).
 
         ### Recommended Workflow
-        1. Call `list_projects` to inspect existing apps or `create_project` to start one.
-        2. Use `list_files`, `read_file`, `write_file`, `patch_file`, and `search_in_project` to edit code.
-        3. Call `build_project` (`type: "run"`) to compile, sign, install, and launch on device.
-        4. Call `get_diagnostics`, `screenshot`, `get_crash_logs` / `read_crash_log` to verify and debug.
+        1. Call `doctor` to verify SDK, TrollStore, free space, and shell health.
+        2. Call `list_projects` (or `create_project`) and use `list_files`, `read_file`, `write_file`, `patch_file`, or `pc_push_project` to edit code.
+        3. Call `build_project` (`type: "run"`) to compile, sign, install, and launch on device (use `clean_cache` if a build gets stuck).
+        4. Call `get_diagnostics`, `get_build_log`, `screenshot`, `get_crash_logs` / `read_crash_log`, `restart_app`, and `reset_app_data` to verify and test cleanly.
 
         ### Available Tools (\(tools.count))
         \(toolLines)
@@ -574,7 +574,18 @@ final class NXMCPServer: NSObject {
             ], ["url"]),
             tool("run_command", "Execute a shell command on device (requires TrollStore/jailbreak shell).", [
                 "command": ["type": "string"]
-            ], ["command"])
+            ], ["command"]),
+            tool("clean_cache", "Clear a project's build cache and/or Nyxian's Swift module cache.", [
+                "project": ["type": "string", "description": "Optional project name/UUID/bundleId (required when scope is project or all)"],
+                "scope": ["type": "string", "description": "project (default), swift, or all"]
+            ]),
+            tool("restart_app", "Kill and relaunch an installed app fresh on the iPhone.", [
+                "bundle_id": ["type": "string"]
+            ], ["bundle_id"]),
+            tool("reset_app_data", "Wipe an installed app's Documents, Caches, and Preferences for clean-state testing.", [
+                "bundle_id": ["type": "string"]
+            ], ["bundle_id"]),
+            tool("doctor", "Run a full health check of iPhone storage, SDK, TrollStore binaries, shell, and MCP status.", [:])
         ]
     }
 
@@ -1144,8 +1155,139 @@ final class NXMCPServer: NSObject {
             }
             return runShellCommand(cmd)
 
+        case "clean_cache":
+            let scope = (args["scope"] as? String ?? "project").lowercased()
+            let fm = FileManager.default
+            var cleared: [String] = []
+            if scope == "project" || scope == "all" {
+                if let projKey = args["project"] as? String, let project = resolveProject(projKey) {
+                    try? fm.removeItem(at: project.cacheURL)
+                    try? fm.createDirectory(at: project.cacheURL, withIntermediateDirectories: true)
+                    cleared.append("project_cache(\(project.url.lastPathComponent))")
+                } else if scope == "project" {
+                    return textResult("Missing or unknown project for scope=project", isError: true)
+                }
+            }
+            if scope == "swift" || scope == "all" {
+                let bootstrap = NXBootstrap.shared()
+                bootstrap.clear(bootstrap.swiftModuleCacheURL)
+                bootstrap.clear(bootstrap.cacheURL)
+                try? fm.removeItem(at: bootstrap.swiftModuleCacheURL)
+                try? fm.createDirectory(at: bootstrap.swiftModuleCacheURL, withIntermediateDirectories: true)
+                cleared.append("swift_module_cache")
+            }
+            return jsonResult(["ok": true, "scope": scope, "cleared": cleared])
+
+        case "restart_app":
+            guard let bundleID = args["bundle_id"] as? String, !bundleID.isEmpty else {
+                return textResult("Missing bundle_id", isError: true)
+            }
+            terminateApp(bundleID: bundleID)
+            Thread.sleep(forTimeInterval: 0.3)
+            do {
+                try NXTrollStoreSupport.openApplication(withBundleIdentifier: bundleID)
+                return jsonResult(["ok": true, "restarted": bundleID])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
+            }
+
+        case "reset_app_data":
+            guard let bundleID = args["bundle_id"] as? String, !bundleID.isEmpty else {
+                return textResult("Missing bundle_id", isError: true)
+            }
+            terminateApp(bundleID: bundleID)
+            guard let containerURL = dataContainerURL(forBundleID: bundleID) else {
+                return textResult("Could not locate data container for \(bundleID)", isError: true)
+            }
+            let fm = FileManager.default
+            let targets = ["Documents", "Library/Caches", "Library/Preferences"]
+            var wiped: [String] = []
+            for rel in targets {
+                let dir = containerURL.appendingPathComponent(rel)
+                if fm.fileExists(atPath: dir.path) {
+                    let items = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+                    for item in items {
+                        try? fm.removeItem(at: item)
+                    }
+                    wiped.append(rel)
+                }
+            }
+            return jsonResult(["ok": true, "bundle_id": bundleID, "container": containerURL.path, "wiped": wiped])
+
+        case "doctor":
+            let fm = FileManager.default
+            let bootstrap = NXBootstrap.shared()
+            let bundlePath = Bundle.main.bundlePath
+            let sdkExists = fm.fileExists(atPath: bootstrap.sdkURL.path)
+            let homeURL = URL(fileURLWithPath: NSHomeDirectory())
+            let vals = try? homeURL.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeTotalCapacityKey])
+            let freeBytes = vals?.volumeAvailableCapacityForImportantUsage ?? 0
+            let totalBytes = Int64(vals?.volumeTotalCapacity ?? 0)
+            let dev = UIDevice.current
+            return jsonResult([
+                "device": [
+                    "model": dev.model,
+                    "ios_version": dev.systemVersion,
+                    "free_gb": Double(freeBytes) / 1_073_741_824.0,
+                    "total_gb": Double(totalBytes) / 1_073_741_824.0
+                ],
+                "toolchain": [
+                    "sdk_installed": sdkExists,
+                    "sdk_path": bootstrap.sdkURL.path,
+                    "trollstore_available": NXTrollStoreSupport.isTrollStoreAvailable(),
+                    "trollstore_mode": NXTrollStoreSupport.useTrollStoreMode(),
+                    "ldid_bundled": fm.isExecutableFile(atPath: "\(bundlePath)/ldid"),
+                    "trollstorehelper_bundled": fm.isExecutableFile(atPath: "\(bundlePath)/trollstorehelper"),
+                    "ct_bypass_bundled": fm.isExecutableFile(atPath: "\(bundlePath)/ct_bypass"),
+                    "shell_path": findShellPath() ?? "none"
+                ],
+                "ide": [
+                    "project_count": allProjects().count,
+                    "building": NXBuilder.builds,
+                    "mcp_port": Int(port),
+                    "mcp_ip": Self.localIPAddress() ?? "unknown",
+                    "debug_logging": isDebugLoggingEnabled
+                ]
+            ])
+
         default:
             return textResult("Unknown tool: \(name)", isError: true)
+        }
+    }
+
+    private func dataContainerURL(forBundleID bundleID: String) -> URL? {
+        guard let wsClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
+              let ws = wsClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject,
+              let apps = ws.perform(NSSelectorFromString("allInstalledApplications"))?.takeUnretainedValue() as? [NSObject] else {
+            return nil
+        }
+        for proxy in apps {
+            let bid = proxy.value(forKey: "applicationIdentifier") as? String ?? ""
+            if bid.caseInsensitiveCompare(bundleID) == .orderedSame {
+                return proxy.value(forKey: "dataContainerURL") as? URL
+            }
+        }
+        return nil
+    }
+
+    private func terminateApp(bundleID: String) {
+        var names = [bundleID]
+        if let wsClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
+           let ws = wsClass.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject,
+           let apps = ws.perform(NSSelectorFromString("allInstalledApplications"))?.takeUnretainedValue() as? [NSObject] {
+            for proxy in apps {
+                let bid = proxy.value(forKey: "applicationIdentifier") as? String ?? ""
+                if bid.caseInsensitiveCompare(bundleID) == .orderedSame {
+                    if let exec = proxy.value(forKey: "bundleExecutable") as? String, !exec.isEmpty {
+                        names.insert(exec, at: 0)
+                    }
+                    break
+                }
+            }
+        }
+        for n in names {
+            let safe = n.replacingOccurrences(of: "'", with: "'\\''")
+            _ = runShellCommand("killall -9 '\(safe)' 2>/dev/null || pkill -9 -f '\(safe)' 2>/dev/null || true")
         }
     }
 

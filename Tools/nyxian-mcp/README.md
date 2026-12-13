@@ -9,7 +9,11 @@ Connects your PC AI agent (Cursor, Claude, Antigravity, etc.) to **NyxianMCP** r
 
 *(Over USB, run `iproxy 8377 8377` on your PC and use `http://127.0.0.1:8377/mcp`.)*
 
-## 2. Add to your PC MCP config
+## 3. Extra PC Bridge Tools
+Alongside all on-device `NyxianMCP` tools (`list_projects`, `build_project`, `doctor`, `clean_cache`, `restart_app`, `reset_app_data`, `uninstall_app`, smart `get_crash_logs` / `read_crash_log`, etc.), `nyxian_mcp.py` also provides:
+- `pc_push_project` / `pc_pull_project`: sync a project folder between your PC and iPhone.
+- `pc_git_status` / `pc_git_pull` / `pc_git_push`: manage git on PC.
+- `device_screenshot` / `device_syslog`: external app screenshots & live syslog via `pymobiledevice3` / `libimobiledevice`.
 ```json
 {
   "mcpServers": {

@@ -6,7 +6,7 @@
 - [x] **Safe Editor Tools**: Find & Replace (`UIFindInteraction` + toolbar button), Search in Project, Open Quickly, Format Document (`⌘I` + toolbar button), Go to Line (`⌘L`).
 
 ## Next Major Milestone
-- [x] **PC-Side & In-App MCP Server**: Implemented `NXMCPServer.swift` (HTTP JSON-RPC 2.0, port `8377`, Bearer token, 27 tools covering projects, files, build/run/export, diagnostics, TrollStore install/launch/kill, screenshot, crash logs, clipboard, shell), standalone `MCPServerViewController` in Settings (auto-persisted & auto-started on launch), and unified PC bridge `Tools/nyxian-mcp/nyxian_mcp.py`.
+- [x] **PC-Side & In-App MCP Server**: Implemented `NXMCPServer.swift` (HTTP JSON-RPC 2.0, port `8377`, Bearer token, 35 on-device tools including `clean_cache`, `restart_app`, `reset_app_data`, `doctor`, `uninstall_app`, `list_dir`, `read_system_file`, `get_build_log`, smart crash logs, RootHide `run_command`), standalone `MCPServerViewController` (Guide/Tools/Logs sub-pages + Copy AI Prompt), and unified PC bridge `Tools/nyxian-mcp/nyxian_mcp.py` (with `pc_push_project`, `pc_pull_project`, `pc_git_*`, `device_*`).
 - [ ] **MCP Phase 2 Enhancements**: Streaming SSE build logs, `zrrt/TrollAgent`-style network/MITM capture tools, and `MobAI-App/ios-builder` remote Xcode fallback if needed.
 
 ## Deferred / Skipped for Now (Revisit Only If Needed)
