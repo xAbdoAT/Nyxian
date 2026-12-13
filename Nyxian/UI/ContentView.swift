@@ -538,64 +538,134 @@ import UIKit
     func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         do {
             guard let selectedURL = urls.first else { return }
-            
-            let extractFirst = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Proj")
-            
-            if FileManager.default.fileExists(atPath: extractFirst.path) {
-                try FileManager.default.removeItem(at: extractFirst)
-            }
-            try FileManager.default.createDirectory(at: extractFirst, withIntermediateDirectories: true)
-            
-            guard unzipArchiveAtPath(selectedURL.path, extractFirst.path) else {
-                try? FileManager.default.removeItem(at: extractFirst)
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            
-            let items = try FileManager.default.contentsOfDirectory(atPath: extractFirst.path).filter { !$0.hasPrefix("__") && !$0.hasPrefix(".") }
-            
-            guard !items.isEmpty else {
-                try? FileManager.default.removeItem(at: extractFirst)
-                throw CocoaError(.fileReadNoSuchFile)
-            }
-            
-            let projectPath = "\(NXBootstrap.shared().rootURL.appendingPathComponent("/Projects").path)/\(UUID().uuidString)"
-            
-            do {
-                if items.contains("Config") {
-                    try FileManager.default.moveItem(atPath: extractFirst.path, toPath: projectPath)
-                } else if items.count == 1 {
-                    try FileManager.default.moveItem(
-                        atPath: extractFirst.appendingPathComponent(items[0]).path,
-                        toPath: projectPath
-                    )
-                } else {
-                    var foundFolder: String? = nil
-                    for item in items {
-                        let subPath = extractFirst.appendingPathComponent(item).appendingPathComponent("Config/Project.plist").path
-                        if FileManager.default.fileExists(atPath: subPath) {
-                            foundFolder = item
-                            break
-                        }
-                    }
-                    let sourceToMove = foundFolder ?? items[0]
-                    try FileManager.default.moveItem(
-                        atPath: extractFirst.appendingPathComponent(sourceToMove).path,
-                        toPath: projectPath
-                    )
+            let fm = FileManager.default
+            let extractFirst = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("Proj_\(UUID().uuidString)")
+            try fm.createDirectory(at: extractFirst, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: extractFirst) }
+
+            if selectedURL.pathExtension.lowercased() == "swiftpm" {
+                let dst = extractFirst.appendingPathComponent(selectedURL.lastPathComponent)
+                try fm.copyItem(at: selectedURL, to: dst)
+            } else {
+                guard unzipArchiveAtPath(selectedURL.path, extractFirst.path) else {
+                    throw CocoaError(.fileReadCorruptFile)
                 }
-            } catch {
-                try? FileManager.default.removeItem(at: extractFirst)
-                throw error
             }
-            
-            try? FileManager.default.removeItem(at: extractFirst)
-            
-            if let project = NXProject(url: URL(fileURLWithPath: projectPath)) {
-                addProject(project)
+
+            // Unpack any nested .zip files at top level if no project was found yet
+            if let topItems = try? fm.contentsOfDirectory(at: extractFirst, includingPropertiesForKeys: nil) {
+                for item in topItems where item.pathExtension.lowercased() == "zip" {
+                    let sub = extractFirst.appendingPathComponent(item.deletingPathExtension().lastPathComponent)
+                    try? fm.createDirectory(at: sub, withIntermediateDirectories: true)
+                    _ = unzipArchiveAtPath(item.path, sub.path)
+                    try? fm.removeItem(at: item)
+                }
+            }
+
+            var nyxianDirs: [URL] = []
+            var swiftpmDirs: [URL] = []
+            if let enumerator = fm.enumerator(at: extractFirst, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+                for case let url as URL in enumerator {
+                    guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+                    let name = url.lastPathComponent
+                    if name == "__MACOSX" || name == ".git" { enumerator.skipDescendants(); continue }
+                    if fm.fileExists(atPath: url.appendingPathComponent("Config/Project.plist").path) {
+                        nyxianDirs.append(url)
+                        enumerator.skipDescendants()
+                    } else if name.hasSuffix(".swiftpm") || fm.fileExists(atPath: url.appendingPathComponent("Package.swift").path) {
+                        swiftpmDirs.append(url)
+                        enumerator.skipDescendants()
+                    }
+                }
+            }
+
+            var importedCount = 0
+            let projectsRoot = NXBootstrap.shared().rootURL.appendingPathComponent("Projects")
+
+            for dir in nyxianDirs {
+                let dest = projectsRoot.appendingPathComponent(UUID().uuidString)
+                try fm.moveItem(at: dir, to: dest)
+                if let project = NXProject(url: dest) {
+                    addProject(project)
+                    importedCount += 1
+                }
+            }
+
+            if nyxianDirs.isEmpty {
+                for spmDir in swiftpmDirs {
+                    if let project = importSwiftPMDirectory(spmDir, selectedName: selectedURL.deletingPathExtension().lastPathComponent) {
+                        addProject(project)
+                        importedCount += 1
+                    }
+                }
+            }
+
+            if importedCount == 0 {
+                let items = try fm.contentsOfDirectory(atPath: extractFirst.path).filter { !$0.hasPrefix("__") && !$0.hasPrefix(".") }
+                guard !items.isEmpty else { throw CocoaError(.fileReadNoSuchFile) }
+                let dest = projectsRoot.appendingPathComponent(UUID().uuidString)
+                if items.contains("Config") {
+                    try fm.moveItem(at: extractFirst, to: dest)
+                } else {
+                    try fm.moveItem(at: extractFirst.appendingPathComponent(items[0]), to: dest)
+                }
+                if let project = NXProject(url: dest) {
+                    addProject(project)
+                    importedCount += 1
+                }
+            }
+
+            if importedCount > 0 {
+                NXAlertDiagnosticPresenter.notifyUser(with: .note, withMessage: "Imported \(importedCount) project\(importedCount == 1 ? "" : "s")", withDelay: 0.0)
             }
         } catch {
             NXAlertDiagnosticPresenter.notifyUser(with: .error, withMessage: error.localizedDescription, withDelay: 0.0)
         }
+    }
+
+    private func importSwiftPMDirectory(_ dir: URL, selectedName: String) -> NXProject? {
+        let fm = FileManager.default
+        let rawName = dir.deletingPathExtension().lastPathComponent
+        let appName = (rawName.isEmpty || rawName.hasPrefix("Proj_")) ? selectedName : rawName
+        let clean = appName.components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+        let org = UserDefaults.standard.string(forKey: "LDEOrganizationPrefix") ?? "com.example"
+        let bundleID = "\(org).\(clean.isEmpty ? "App" : clean)"
+        let projectsRoot = NXBootstrap.shared().rootURL.appendingPathComponent("Projects")
+
+        guard let project = NXProject.createProject(
+            at: projectsRoot,
+            withName: appName,
+            withOrganizationIdentifier: org,
+            withBundleIdentifier: bundleID,
+            withSchemeKind: .app,
+            withLanguageKind: .swift,
+            withInterfaceKind: .swiftUI
+        ) else { return nil }
+
+        // Remove default template Swift files so the Playgrounds @main doesn't collide
+        if let existing = try? fm.contentsOfDirectory(at: project.url, includingPropertiesForKeys: nil) {
+            for item in existing where item.pathExtension == "swift" {
+                try? fm.removeItem(at: item)
+            }
+        }
+
+        if let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) {
+            for case let fileURL as URL in enumerator {
+                guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let ext = fileURL.pathExtension.lowercased()
+                if ext == "swift" {
+                    let dst = project.url.appendingPathComponent(fileURL.lastPathComponent)
+                    try? fm.copyItem(at: fileURL, to: dst)
+                } else if ["png", "jpg", "jpeg"].contains(ext), let resURL = project.resourcesURL {
+                    try? fm.createDirectory(at: resURL, withIntermediateDirectories: true)
+                    let dst = resURL.appendingPathComponent(fileURL.lastPathComponent)
+                    if !fm.fileExists(atPath: dst.path) {
+                        try? fm.copyItem(at: fileURL, to: dst)
+                    }
+                }
+            }
+        }
+        return project
     }
     
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {

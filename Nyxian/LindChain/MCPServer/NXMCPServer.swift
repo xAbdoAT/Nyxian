@@ -530,9 +530,15 @@ final class NXMCPServer: NSObject {
             tool("get_diagnostics", "Read compiler and linker diagnostics from Issue Navigator (debug.json).", [
                 "project": ["type": "string"]
             ], ["project"]),
+            tool("get_build_log", "Return the last build output, diagnostics, or compiler trace log.", [
+                "project": ["type": "string", "description": "Optional project to include diagnostics for"]
+            ]),
             tool("install_ipa", "Install an .ipa at a path using TrollStore.", [
                 "path": ["type": "string"]
             ], ["path"]),
+            tool("uninstall_app", "Uninstall an app by bundle identifier via TrollStore.", [
+                "bundle_id": ["type": "string"]
+            ], ["bundle_id"]),
             tool("launch_app", "Launch an installed app by bundle identifier.", [
                 "bundle_id": ["type": "string"]
             ], ["bundle_id"]),
@@ -540,12 +546,22 @@ final class NXMCPServer: NSObject {
                 "name": ["type": "string"]
             ], ["name"]),
             tool("list_apps", "List installed user/TrollStore applications.", [:]),
+            tool("list_dir", "List files and folders in any directory path on the device.", [
+                "path": ["type": "string"]
+            ], ["path"]),
+            tool("read_system_file", "Read a file from any path on the device (UTF-8 or base64).", [
+                "path": ["type": "string"],
+                "max_bytes": ["type": "integer"],
+                "encoding": ["type": "string", "description": "utf8 (default) or base64"]
+            ], ["path"]),
             tool("screenshot", "Capture a PNG screenshot of Nyxian's active window (including LiveContainer guest apps).", [:]),
-            tool("get_crash_logs", "List recent .ips/.crash crash logs on the device.", [
-                "limit": ["type": "integer"]
+            tool("get_crash_logs", "List recent .ips/.crash crash logs on the device with optional app/process filter.", [
+                "filter": ["type": "string", "description": "Optional case-insensitive substring filter (e.g. app or process name)"],
+                "limit": ["type": "integer", "description": "Max logs to return (default 20)"]
             ]),
-            tool("read_crash_log", "Read a crash log file by filename or full path.", [
+            tool("read_crash_log", "Read and summarize a crash log (.ips/.crash) by filename or path (extracts exception, termination, and crashing thread).", [
                 "name": ["type": "string"],
+                "raw": ["type": "boolean", "description": "Set true to return raw file text instead of parsed summary"],
                 "max_bytes": ["type": "integer"]
             ], ["name"]),
             tool("get_device_info", "Get iOS version, device model, TrollStore status, and local IP.", [:]),
@@ -901,6 +917,17 @@ final class NXMCPServer: NSObject {
             }
             return jsonResult(["diagnostics": readDiagnosticsArray(for: project)])
 
+        case "get_build_log":
+            var payload: [String: Any] = ["building": NXBuilder.builds, "last_build": lastBuildSummary]
+            if let projKey = args["project"] as? String, let project = resolveProject(projKey) {
+                payload["diagnostics"] = readDiagnosticsArray(for: project)
+                let argsPath = project.cacheURL.appendingPathComponent("args.txt")
+                if let argsText = try? String(contentsOf: argsPath, encoding: .utf8) {
+                    payload["args"] = String(argsText.prefix(8192))
+                }
+            }
+            return jsonResult(payload)
+
         case "install_ipa":
             guard let path = args["path"] as? String else {
                 return textResult("Missing path", isError: true)
@@ -911,6 +938,16 @@ final class NXMCPServer: NSObject {
             } catch {
                 return textResult(error.localizedDescription, isError: true)
             }
+
+        case "uninstall_app":
+            guard let bundleID = args["bundle_id"] as? String, !bundleID.isEmpty else {
+                return textResult("Missing bundle_id", isError: true)
+            }
+            let tsHelper = (Bundle.main.bundlePath as NSString).appendingPathComponent("trollstorehelper")
+            guard FileManager.default.isExecutableFile(atPath: tsHelper) else {
+                return textResult("trollstorehelper not available", isError: true)
+            }
+            return runProcess(tsHelper, args: ["uninstall", bundleID])
 
         case "launch_app":
             guard let bundleID = args["bundle_id"] as? String else {
@@ -946,6 +983,43 @@ final class NXMCPServer: NSObject {
             }
             return jsonResult(["apps": list])
 
+        case "list_dir":
+            guard let path = args["path"] as? String, !path.isEmpty else {
+                return textResult("Missing path", isError: true)
+            }
+            let fm = FileManager.default
+            guard let entries = try? fm.contentsOfDirectory(atPath: path) else {
+                return textResult("Cannot list directory: \(path)", isError: true)
+            }
+            var items: [[String: Any]] = []
+            for entry in entries.sorted() {
+                let full = (path as NSString).appendingPathComponent(entry)
+                var isDir: ObjCBool = false
+                fm.fileExists(atPath: full, isDirectory: &isDir)
+                let attrs = try? fm.attributesOfItem(atPath: full)
+                items.append([
+                    "name": entry,
+                    "is_dir": isDir.boolValue,
+                    "size": (attrs?[.size] as? NSNumber)?.intValue ?? 0
+                ])
+            }
+            return jsonResult(["path": path, "entries": items])
+
+        case "read_system_file":
+            guard let path = args["path"] as? String, !path.isEmpty else {
+                return textResult("Missing path", isError: true)
+            }
+            let maxBytes = args["max_bytes"] as? Int ?? 65536
+            let encoding = (args["encoding"] as? String ?? "utf8").lowercased()
+            guard let data = FileManager.default.contents(atPath: path) else {
+                return textResult("File not found or unreadable: \(path)", isError: true)
+            }
+            let slice = data.prefix(maxBytes)
+            if encoding == "base64" {
+                return textResult(slice.base64EncodedString())
+            }
+            return textResult(String(decoding: slice, as: UTF8.self))
+
         case "screenshot":
             let sem = DispatchSemaphore(value: 0)
             var pngBase64: String?
@@ -972,26 +1046,48 @@ final class NXMCPServer: NSObject {
             ]
 
         case "get_crash_logs":
-            let limit = args["limit"] as? Int ?? 20
+            let limit = max(1, args["limit"] as? Int ?? 20)
+            let filter = (args["filter"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let dir = "/var/mobile/Library/Logs/CrashReporter"
             let fm = FileManager.default
             guard let files = try? fm.contentsOfDirectory(atPath: dir) else {
                 return textResult("Cannot access CrashReporter directory", isError: true)
             }
-            let logs = files.filter { $0.hasSuffix(".ips") || $0.hasSuffix(".crash") }
-                .sorted(by: >)
-                .prefix(max(1, limit))
-                .map { String($0) }
-            return jsonResult(["directory": dir, "logs": Array(logs)])
+            let matching = files.filter { name in
+                guard name.hasSuffix(".ips") || name.hasSuffix(".crash") else { return false }
+                if !filter.isEmpty && !name.localizedCaseInsensitiveContains(filter) { return false }
+                return true
+            }
+            let df = ISO8601DateFormatter()
+            let sorted = matching.sorted { a, b in
+                let da = (try? fm.attributesOfItem(atPath: "\(dir)/\(a)")[.modificationDate] as? Date) ?? .distantPast
+                let db = (try? fm.attributesOfItem(atPath: "\(dir)/\(b)")[.modificationDate] as? Date) ?? .distantPast
+                return da > db
+            }
+            let detailed = sorted.prefix(limit).map { name -> [String: Any] in
+                let full = "\(dir)/\(name)"
+                let attrs = try? fm.attributesOfItem(atPath: full)
+                let mod = (attrs?[.modificationDate] as? Date).map { df.string(from: $0) } ?? ""
+                return [
+                    "name": name,
+                    "size": (attrs?[.size] as? NSNumber)?.intValue ?? 0,
+                    "modified": mod
+                ]
+            }
+            return jsonResult(["directory": dir, "filter": filter, "logs": detailed])
 
         case "read_crash_log":
             guard let name = args["name"] as? String else {
                 return textResult("Missing name", isError: true)
             }
-            let maxBytes = args["max_bytes"] as? Int ?? 32768
+            let rawMode = args["raw"] as? Bool ?? false
+            let maxBytes = args["max_bytes"] as? Int ?? 65536
             let path = name.hasPrefix("/") ? name : "/var/mobile/Library/Logs/CrashReporter/\(name)"
             guard let data = FileManager.default.contents(atPath: path) else {
                 return textResult("Crash log not found: \(path)", isError: true)
+            }
+            if !rawMode, path.hasSuffix(".ips"), let summary = summarizeIPSData(data) {
+                return jsonResult(summary)
             }
             let slice = data.prefix(maxBytes)
             return textResult(String(decoding: slice, as: UTF8.self))
@@ -1051,6 +1147,79 @@ final class NXMCPServer: NSObject {
         default:
             return textResult("Unknown tool: \(name)", isError: true)
         }
+    }
+
+    private func summarizeIPSData(_ data: Data) -> [String: Any]? {
+        let text = String(decoding: data, as: UTF8.self)
+        let lines = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true)
+        guard let bodyStr = lines.count == 2 ? String(lines[1]) : text.isEmpty ? nil : text,
+              let bodyData = bodyStr.data(using: .utf8),
+              let payload = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any] else {
+            return nil
+        }
+        var summary: [String: Any] = [
+            "procName": payload["procName"] ?? "",
+            "bundleID": (payload["coalitionName"] as? String) ?? ((payload["bundleInfo"] as? [String: Any])?["CFBundleIdentifier"] as? String ?? ""),
+            "osVersion": (payload["osVersion"] as? [String: Any])?["train"] ?? "",
+            "captureTime": payload["captureTime"] ?? "",
+            "faultingThread": payload["faultingThread"] ?? -1
+        ]
+        if let exc = payload["exception"] { summary["exception"] = exc }
+        if let term = payload["termination"] { summary["termination"] = term }
+        if let asi = payload["asi"] { summary["asi"] = asi }
+        if let faultIdx = payload["faultingThread"] as? Int,
+           let threads = payload["threads"] as? [[String: Any]],
+           faultIdx >= 0 && faultIdx < threads.count {
+            let frames = (threads[faultIdx]["frames"] as? [[String: Any]] ?? []).prefix(25)
+            let images = payload["usedImages"] as? [[String: Any]] ?? []
+            summary["crashingFrames"] = frames.map { f -> [String: Any] in
+                var entry: [String: Any] = ["offset": f["imageOffset"] ?? 0]
+                if let imgIdx = f["imageIndex"] as? Int, imgIdx >= 0 && imgIdx < images.count {
+                    entry["image"] = images[imgIdx]["name"] ?? ""
+                }
+                if let sym = f["symbol"] { entry["symbol"] = sym }
+                return entry
+            }
+        }
+        return summary
+    }
+
+    private func runProcess(_ executable: String, args: [String]) -> [String: Any] {
+        var fds: [Int32] = [0, 0]
+        guard pipe(&fds) == 0 else { return textResult("pipe() failed", isError: true) }
+        var actions: posix_spawn_file_actions_t?
+        posix_spawn_file_actions_init(&actions)
+        posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO)
+        posix_spawn_file_actions_addclose(&actions, fds[0])
+        posix_spawn_file_actions_addclose(&actions, fds[1])
+
+        let allArgs = [executable] + args
+        var cArgs: [UnsafeMutablePointer<CChar>?] = allArgs.map { strdup($0) }
+        cArgs.append(nil)
+        defer {
+            cArgs.forEach { if let p = $0 { free(p) } }
+            posix_spawn_file_actions_destroy(&actions)
+        }
+        var pid: pid_t = 0
+        let rc = posix_spawn(&pid, executable, &actions, nil, &cArgs, nil)
+        close(fds[1])
+        guard rc == 0 else {
+            close(fds[0])
+            return textResult("posix_spawn failed (\(rc))", isError: true)
+        }
+        var output = Data()
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(fds[0], &buf, buf.count)
+            if n <= 0 { break }
+            output.append(buf, count: n)
+        }
+        close(fds[0])
+        var status: Int32 = 0
+        _ = waitpid(pid, &status, 0)
+        let exitCode = (status >> 8) & 0xff
+        return jsonResult(["exit_code": exitCode, "output": String(decoding: output, as: UTF8.self)], isError: exitCode != 0)
     }
 
     private func readDiagnosticsArray(for project: NXProject) -> [[String: Any]] {
