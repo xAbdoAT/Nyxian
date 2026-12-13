@@ -137,6 +137,10 @@ final class NXBuilder: NSObject {
         if project.projectConfig.schemeKind == .app {
             try FileManager.default.createDirectory(at: self.project.payloadURL, withIntermediateDirectories: true)
             try FileManager.default.copyItem(at: self.project.resourcesURL, to: self.project.bundleURL)
+            let flattened = Self.flattenXCAssets(in: self.project.bundleURL)
+            if flattened > 0 {
+                NSLog("[NXBuilder] Flattened %ld raster asset(s) from .xcassets into %@", flattened, self.project.bundleURL.lastPathComponent)
+            }
             
             let infoPlistDataSerialized = try PropertyListSerialization.data(fromPropertyList: self.project.projectConfig.infoDictionary ?? [:], format: .xml, options: 0)
             FileManager.default.createFile(atPath: self.project.bundleURL.appendingPathComponent("Info.plist").path, contents: infoPlistDataSerialized)
@@ -146,6 +150,87 @@ final class NXBuilder: NSObject {
             let infoPlistDataSerialized = try PropertyListSerialization.data(fromPropertyList: self.project.projectConfig.infoDictionary ?? [:], format: .xml, options: 0)
             FileManager.default.createFile(atPath: self.project.bundleURL.appendingPathComponent("Info.plist").path, contents: infoPlistDataSerialized)
         }
+    }
+
+    /// Flattens *.xcassets/*.imageset into the app bundle root so UIImage(named:) and SwiftUI Image()
+    /// work on-device without macOS actool, then removes the raw *.xcassets directories from the bundle.
+    private static func flattenXCAssets(in bundleURL: URL) -> Int {
+        let fm = FileManager.default
+        let rasterExts: Set<String> = ["png", "jpg", "jpeg", "webp", "heic", "gif"]
+        guard let topEnum = fm.enumerator(
+            at: bundleURL,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return 0 }
+
+        var xcassetDirs: [URL] = []
+        while let url = topEnum.nextObject() as? URL {
+            if url.pathExtension.lowercased() == "xcassets" {
+                xcassetDirs.append(url)
+                topEnum.skipDescendants()
+            }
+        }
+        guard !xcassetDirs.isEmpty else { return 0 }
+
+        var flattenedCount = 0
+        for xcDir in xcassetDirs {
+            guard let innerEnum = fm.enumerator(
+                at: xcDir,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            while let itemURL = innerEnum.nextObject() as? URL {
+                let ext = itemURL.pathExtension.lowercased()
+                if ext == "appiconset" || ext == "colorset" || ext == "dataset" || ext == "symbolset" {
+                    innerEnum.skipDescendants()
+                    continue
+                }
+                guard ext == "imageset" else { continue }
+                innerEnum.skipDescendants()
+
+                let imageName = itemURL.deletingPathExtension().lastPathComponent
+                let contentsURL = itemURL.appendingPathComponent("Contents.json")
+                var writtenTargets = Set<String>()
+
+                if let data = try? Data(contentsOf: contentsURL),
+                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let images = json["images"] as? [[String: Any]] {
+                    for entry in images {
+                        guard let filename = entry["filename"] as? String, !filename.isEmpty else { continue }
+                        let srcURL = itemURL.appendingPathComponent(filename)
+                        let fileExt = srcURL.pathExtension.lowercased()
+                        guard rasterExts.contains(fileExt), fm.fileExists(atPath: srcURL.path) else { continue }
+
+                        let scale = (entry["scale"] as? String) ?? "1x"
+                        let targetName = (scale == "1x" || scale.isEmpty)
+                            ? "\(imageName).\(srcURL.pathExtension)"
+                            : "\(imageName)@\(scale).\(srcURL.pathExtension)"
+
+                        if writtenTargets.contains(targetName) { continue }
+                        let destURL = bundleURL.appendingPathComponent(targetName)
+                        try? fm.removeItem(at: destURL)
+                        if (try? fm.copyItem(at: srcURL, to: destURL)) != nil {
+                            writtenTargets.insert(targetName)
+                            flattenedCount += 1
+                        }
+                    }
+                } else if let files = try? fm.contentsOfDirectory(at: itemURL, includingPropertiesForKeys: nil) {
+                    for srcURL in files where rasterExts.contains(srcURL.pathExtension.lowercased()) {
+                        let targetName = srcURL.lastPathComponent
+                        if writtenTargets.contains(targetName) { continue }
+                        let destURL = bundleURL.appendingPathComponent(targetName)
+                        try? fm.removeItem(at: destURL)
+                        if (try? fm.copyItem(at: srcURL, to: destURL)) != nil {
+                            writtenTargets.insert(targetName)
+                            flattenedCount += 1
+                        }
+                    }
+                }
+            }
+            try? fm.removeItem(at: xcDir)
+        }
+        return flattenedCount
     }
     
     func build() throws {
@@ -330,18 +415,41 @@ final class NXBuilder: NSObject {
                     }
                 }
                 
-                func progressFlowBuilder(flow: [(String?,Double?,() throws -> Void)]) throws {
-                    for item in flow { try progressStage(systemName: item.0, increment: item.1, handler: item.2) }
+                var stageReports: [[String: Any]] = []
+                let buildStartTime = CFAbsoluteTimeGetCurrent()
+
+                func progressFlowBuilder(flow: [(String,String?,Double?,() throws -> Void)]) throws {
+                    for item in flow {
+                        let stageStart = CFAbsoluteTimeGetCurrent()
+                        do {
+                            try progressStage(systemName: item.1, increment: item.2, handler: item.3)
+                            let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - stageStart) * 1000.0).rounded())
+                            stageReports.append([
+                                "stage": item.0,
+                                "status": "ok",
+                                "duration_ms": elapsedMs
+                            ])
+                        } catch {
+                            let elapsedMs = Int(((CFAbsoluteTimeGetCurrent() - stageStart) * 1000.0).rounded())
+                            stageReports.append([
+                                "stage": item.0,
+                                "status": "failed",
+                                "duration_ms": elapsedMs,
+                                "error": error.localizedDescription
+                            ])
+                            throw error
+                        }
+                    }
                 }
                 
                 do {
                     // prepare
-                    let flow: [(String?,Double?,() throws -> Void)] = [
-                        (nil,nil,{ try builder.headsup(buildType: buildType) }),
-                        (nil,nil,{ try builder.clean() }),
-                        (nil,nil,{ try builder.prepare() }),
-                        (nil,nil,{ try builder.build() }),
-                        ("arrow.down.app.fill",nil,{try builder.install(buildType: buildType, executablePathCallback: { path in
+                    let flow: [(String,String?,Double?,() throws -> Void)] = [
+                        ("headsup", nil, nil, { try builder.headsup(buildType: buildType) }),
+                        ("clean", nil, nil, { try builder.clean() }),
+                        ("prepare", nil, nil, { try builder.prepare() }),
+                        ("build", nil, nil, { try builder.build() }),
+                        ("install", "arrow.down.app.fill", nil, { try builder.install(buildType: buildType, executablePathCallback: { path in
                             execPath = path
                         }) })
                     ];
@@ -354,6 +462,18 @@ final class NXBuilder: NSObject {
                     builder.database.addMessage(message: error.localizedDescription, severity: .error)
                 }
                 builder.database.saveDatabase(toPath: project.cacheURL.appendingPathComponent("debug.json").path)
+
+                let totalMs = Int(((CFAbsoluteTimeGetCurrent() - buildStartTime) * 1000.0).rounded())
+                let report: [String: Any] = [
+                    "status": result ? "succeeded" : "failed",
+                    "build_type": buildType == .run ? "run" : "export",
+                    "total_duration_ms": totalMs,
+                    "timestamp": ISO8601DateFormatter().string(from: Date()),
+                    "stages": stageReports
+                ]
+                if let reportData = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+                    try? reportData.write(to: project.cacheURL.appendingPathComponent("build_report.json"), options: .atomic)
+                }
                 
                 completion(result, execPath)
             }

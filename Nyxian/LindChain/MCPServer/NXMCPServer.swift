@@ -917,10 +917,17 @@ final class NXMCPServer: NSObject {
             return jsonResult(summary, isError: !buildOK)
 
         case "get_build_status":
-            return jsonResult([
+            var statusPayload: [String: Any] = [
                 "building": NXBuilder.builds,
                 "last_build": lastBuildSummary
-            ])
+            ]
+            if let projKey = args["project"] as? String,
+               let project = resolveProject(projKey),
+               let reportData = try? Data(contentsOf: project.cacheURL.appendingPathComponent("build_report.json")),
+               let reportObj = try? JSONSerialization.jsonObject(with: reportData) {
+                statusPayload["build_report"] = reportObj
+            }
+            return jsonResult(statusPayload)
 
         case "get_diagnostics":
             guard let projKey = args["project"] as? String, let project = resolveProject(projKey) else {
@@ -935,6 +942,11 @@ final class NXMCPServer: NSObject {
                 let argsPath = project.cacheURL.appendingPathComponent("args.txt")
                 if let argsText = try? String(contentsOf: argsPath, encoding: .utf8) {
                     payload["args"] = String(argsText.prefix(8192))
+                }
+                let reportPath = project.cacheURL.appendingPathComponent("build_report.json")
+                if let reportData = try? Data(contentsOf: reportPath),
+                   let reportObj = try? JSONSerialization.jsonObject(with: reportData) {
+                    payload["build_report"] = reportObj
                 }
             }
             return jsonResult(payload)

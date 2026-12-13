@@ -55,12 +55,39 @@ Boolean CCLinkerJobExecute(CCJobRef job,
     
     llvm::SmallVector<std::string, 64> argStorage = CCArrayToStringVector(argsArray);
     {
-        // Drop "-mllvm <option>" pairs (e.g. -enable-linkonceodr-outlining from clang's Darwin driver)
-        // which ld64.lld cannot parse without the AArch64 codegen target.
+        // Normalize compiler-driver flags before passing directly to ld64.lld:
+        // - Drop "-mllvm <option>" pairs (e.g. -enable-linkonceodr-outlining from clang's Darwin driver)
+        // - Unwrap "-Xlinker <arg>" -> "<arg>"
+        // - Split "-Wl,<arg1>,<arg2>,..." -> "<arg1>", "<arg2>", ...
         llvm::SmallVector<std::string, 64> kept;
         for(size_t i = 0; i < argStorage.size(); ++i)
         {
-            if(argStorage[i] == "-mllvm" && i + 1 < argStorage.size()) { ++i; continue; }
+            const std::string &tok = argStorage[i];
+            if(tok == "-mllvm" && i + 1 < argStorage.size()) {
+                ++i;
+                continue;
+            }
+            if(tok == "-Xlinker") {
+                if(i + 1 < argStorage.size() && !argStorage[i + 1].empty()) {
+                    kept.push_back(std::move(argStorage[++i]));
+                }
+                continue;
+            }
+            if(tok.rfind("-Wl,", 0) == 0) {
+                size_t start = 4;
+                while(start <= tok.size()) {
+                    size_t comma = tok.find(',', start);
+                    std::string part = (comma == std::string::npos)
+                        ? tok.substr(start)
+                        : tok.substr(start, comma - start);
+                    if(!part.empty()) {
+                        kept.push_back(std::move(part));
+                    }
+                    if(comma == std::string::npos) break;
+                    start = comma + 1;
+                }
+                continue;
+            }
             kept.push_back(std::move(argStorage[i]));
         }
         argStorage = std::move(kept);

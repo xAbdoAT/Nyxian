@@ -21,6 +21,7 @@
 */
 
 import UIKit
+import PhotosUI
 
 enum FlagType {
     case clang, swift, linker
@@ -203,7 +204,7 @@ class FlagsEditViewController: NXUITableViewController {
     }
 }
 
-class ProjectConfigViewController: NXUITableViewController {
+class ProjectConfigViewController: NXUITableViewController, PHPickerViewControllerDelegate {
     let project: NXProject
     
     private var pendingDisplayName: String
@@ -293,6 +294,7 @@ class ProjectConfigViewController: NXUITableViewController {
         case bundleIdentifier
         case bundleVersion
         case bundleShortVersion
+        case appIcon
 
         var title: String {
             switch self {
@@ -301,6 +303,7 @@ class ProjectConfigViewController: NXUITableViewController {
                 case .bundleIdentifier: return "Bundle Identifier"
                 case .bundleVersion: return "Bundle Version"
                 case .bundleShortVersion: return "Bundle Short Version"
+                case .appIcon: return "App Icon"
             }
         }
     }
@@ -339,7 +342,7 @@ class ProjectConfigViewController: NXUITableViewController {
                 if project.projectConfig.schemeKind == .app {
                     return GeneralRow.allCases.count
                 } else {
-                    return GeneralRow.allCases.count - 3
+                    return GeneralRow.allCases.count - 4
                 }
             case .deplyment: return DeploymentRow.allCases.count
             case .buildFlags: return BuildFlagRow.allCases.count
@@ -362,6 +365,9 @@ class ProjectConfigViewController: NXUITableViewController {
                     case .bundleIdentifier: cell.detailTextLabel?.text = pendingBundleIdentifier.isEmpty ? "Not Set" : pendingBundleIdentifier
                     case .bundleVersion: cell.detailTextLabel?.text = pendingBundleVersion.isEmpty ? "Not Set" : pendingBundleVersion
                     case .bundleShortVersion: cell.detailTextLabel?.text = pendingBundleShortVersion.isEmpty ? "Not Set" : pendingBundleShortVersion
+                    case .appIcon:
+                        let iconExists = FileManager.default.fileExists(atPath: project.resourcesURL.appendingPathComponent("AppIcon60x60@3x.png").path)
+                        cell.detailTextLabel?.text = iconExists ? "Configured" : "Generate…"
                 }
             case .deplyment:
                 let row = DeploymentRow(rawValue: indexPath.row)!
@@ -417,6 +423,8 @@ class ProjectConfigViewController: NXUITableViewController {
                             self.pendingBundleShortVersion = $0;
                             self.markDirty()
                         }
+                    case .appIcon:
+                        presentAppIconPicker()
                 }
             case .deplyment:
                 switch DeploymentRow(rawValue: indexPath.row)! {
@@ -530,5 +538,114 @@ class ProjectConfigViewController: NXUITableViewController {
 
     private func subtitle(for flags: [String]) -> String {
         flags.isEmpty ? "None" : flags.joined(separator: " ")
+    }
+
+    // MARK: - App Icon Generator
+
+    private func presentAppIconPicker() {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        guard let provider = results.first?.itemProvider,
+              provider.canLoadObject(ofClass: UIImage.self) else { return }
+
+        provider.loadObject(ofClass: UIImage.self) { [weak self] object, error in
+            guard let self, let image = object as? UIImage else {
+                DispatchQueue.main.async {
+                    self?.presentIconAlert(title: "Icon Failed", message: error?.localizedDescription ?? "Could not load selected image.")
+                }
+                return
+            }
+            self.generateAppIcons(from: image)
+        }
+    }
+
+    private func generateAppIcons(from sourceImage: UIImage) {
+        let iconSpecs: [(name: String, size: CGFloat)] = [
+            ("AppIcon20x20.png", 20),
+            ("AppIcon20x20@2x.png", 40),
+            ("AppIcon20x20@3x.png", 60),
+            ("AppIcon29x29.png", 29),
+            ("AppIcon29x29@2x.png", 58),
+            ("AppIcon29x29@3x.png", 87),
+            ("AppIcon40x40.png", 40),
+            ("AppIcon40x40@2x.png", 80),
+            ("AppIcon40x40@3x.png", 120),
+            ("AppIcon60x60.png", 60),
+            ("AppIcon60x60@2x.png", 120),
+            ("AppIcon60x60@3x.png", 180),
+            ("AppIcon76x76@2x~ipad.png", 152),
+            ("AppIcon83.5x83.5@2x~ipad.png", 167),
+            ("AppIcon1024x1024.png", 1024),
+        ]
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let fm = FileManager.default
+            do {
+                try fm.createDirectory(at: self.project.resourcesURL, withIntermediateDirectories: true)
+            } catch {
+                DispatchQueue.main.async {
+                    self.presentIconAlert(title: "Icon Failed", message: error.localizedDescription)
+                }
+                return
+            }
+
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1.0
+            format.opaque = false
+
+            var written = 0
+            for spec in iconSpecs {
+                let targetSize = CGSize(width: spec.size, height: spec.size)
+                let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+                let rendered = renderer.image { _ in
+                    sourceImage.draw(in: CGRect(origin: .zero, size: targetSize))
+                }
+                if let pngData = rendered.pngData() {
+                    let destURL = self.project.resourcesURL.appendingPathComponent(spec.name)
+                    if (try? pngData.write(to: destURL, options: .atomic)) != nil {
+                        written += 1
+                    }
+                }
+            }
+
+            DispatchQueue.main.async {
+                let infoKey = (self.project.projectConfig.formatKind == .avisR1 || self.project.projectConfig.formatKind == .avisR2)
+                    ? "NXBundleInfo"
+                    : "LDEBundleInfo"
+
+                var origDict = self.project.projectConfig.originalDictionary ?? [:]
+                var bundleInfo = (origDict[infoKey] as? [String: Any]) ?? [:]
+                bundleInfo["CFBundleIcons"] = [
+                    "CFBundlePrimaryIcon": [
+                        "CFBundleIconFiles": ["AppIcon20x20", "AppIcon29x29", "AppIcon40x40", "AppIcon60x60"]
+                    ]
+                ]
+                bundleInfo["CFBundleIcons~ipad"] = [
+                    "CFBundlePrimaryIcon": [
+                        "CFBundleIconFiles": ["AppIcon20x20", "AppIcon29x29", "AppIcon40x40", "AppIcon60x60", "AppIcon76x76", "AppIcon83.5x83.5"]
+                    ]
+                ]
+                origDict[infoKey] = bundleInfo
+                self.project.projectConfig.dictionary = NSMutableDictionary(dictionary: origDict)
+                self.project.projectConfig.save()
+                NotificationCenter.default.post(name: Notification.Name("NXProjectSettingsChanged"), object: [])
+                self.tableView.reloadData()
+                self.presentIconAlert(title: "App Icon Generated", message: "Generated \(written) iOS icon files in Resources/ and updated Project.plist.")
+            }
+        }
+    }
+
+    private func presentIconAlert(title: String, message: String) {
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
+        present(alert, animated: true)
     }
 }

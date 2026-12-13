@@ -473,9 +473,53 @@ import UIKit
             }
 
             let export: UIAction = UIAction(title: "Export Zip", image: UIImage(systemName: "square.and.arrow.up.fill")) { _ in
-                DispatchQueue.global().async {
-                    let zipPath: String = "\(NSTemporaryDirectory())/\(project.projectConfig.displayName!).zip"
-                    zipDirectoryAtPath(project.url.path, zipPath, true)
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let displayName = project.projectConfig.displayName ?? "Project"
+                    let zipPath: String = "\(NSTemporaryDirectory())/\(displayName).zip"
+                    let fm = FileManager.default
+                    let stageRoot = URL(fileURLWithPath: NSTemporaryDirectory())
+                        .appendingPathComponent("nyxian-export-\(UUID().uuidString)")
+                    let stageProject = stageRoot.appendingPathComponent(displayName)
+                    let excludedDirs: Set<String> = [".git", ".hg", ".svn", "__pycache__", ".cache", "build", "payload", "backups"]
+                    let excludedExts: Set<String> = ["o", "tmp", "ipa", "pyc", "pyo"]
+                    let excludedFiles: Set<String> = [".ds_store", "thumbs.db", "desktop.ini"]
+
+                    defer { try? fm.removeItem(at: stageRoot) }
+
+                    var exportSourcePath = project.url.path
+                    if (try? fm.createDirectory(at: stageProject, withIntermediateDirectories: true)) != nil,
+                       let enumerator = fm.enumerator(at: project.url, includingPropertiesForKeys: [.isDirectoryKey]) {
+                        let basePath = project.url.standardizedFileURL.path
+                        while let itemURL = enumerator.nextObject() as? URL {
+                            let nameLower = itemURL.lastPathComponent.lowercased()
+                            let isDir = (try? itemURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                            if isDir {
+                                if excludedDirs.contains(nameLower) {
+                                    enumerator.skipDescendants()
+                                    continue
+                                }
+                            } else {
+                                if excludedFiles.contains(nameLower) || excludedExts.contains(itemURL.pathExtension.lowercased()) {
+                                    continue
+                                }
+                            }
+                            let itemPath = itemURL.standardizedFileURL.path
+                            guard itemPath.hasPrefix(basePath) else { continue }
+                            let relPath = String(itemPath.dropFirst(basePath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            guard !relPath.isEmpty else { continue }
+                            let destURL = stageProject.appendingPathComponent(relPath)
+                            if isDir {
+                                try? fm.createDirectory(at: destURL, withIntermediateDirectories: true)
+                            } else {
+                                try? fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                                try? fm.removeItem(at: destURL)
+                                try? fm.copyItem(at: itemURL, to: destURL)
+                            }
+                        }
+                        exportSourcePath = stageProject.path
+                    }
+
+                    zipDirectoryAtPath(exportSourcePath, zipPath, true)
                     share(url: URL(fileURLWithPath: zipPath), remove: true)
                 }
             }
