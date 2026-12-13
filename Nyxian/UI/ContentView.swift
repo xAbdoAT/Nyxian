@@ -517,13 +517,12 @@ import UIKit
                 return
             }
             plist["NXDisplayName"] = newName
+            if plist["LDEDisplayName"] != nil {
+                plist["LDEDisplayName"] = newName
+            }
             if var bundleInfo = plist["NXBundleInfo"] as? [String: Any] {
-                if (bundleInfo["CFBundleDisplayName"] as? String) == oldName {
-                    bundleInfo["CFBundleDisplayName"] = newName
-                }
-                if (bundleInfo["CFBundleName"] as? String) == oldName {
-                    bundleInfo["CFBundleName"] = newName
-                }
+                bundleInfo["CFBundleDisplayName"] = newName
+                bundleInfo["CFBundleName"] = newName
                 plist["NXBundleInfo"] = bundleInfo
             }
             if let outData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0) {

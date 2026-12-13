@@ -117,6 +117,11 @@
                 ]
             }];
         }
+        if(_displayName.length > 0)
+        {
+            mutableInfoDictionary[@"CFBundleDisplayName"] = _displayName;
+            mutableInfoDictionary[@"CFBundleName"] = _displayName;
+        }
         _infoDictionary = mutableInfoDictionary;
         
         /* MARK: compiler flags */
@@ -206,7 +211,7 @@
     }
 
     NSMutableDictionary *appBundleInfo = [@{
-        @"CFBundleDisplayName": name,
+        @"CFBundleDisplayName": @"$(NXDisplayName)",
         @"CFBundleExecutable": @"$(NXExecutable)",
         @"CFBundleIdentifier": @"$(NXBundleIdentifier)",
         @"CFBundleName": @"$(NXDisplayName)",

@@ -29,6 +29,8 @@ class ToolChainViewController: NXUITableViewController, URLSessionDownloadDelega
     private var sdkProgressAlert: UIAlertController?
     private var sdkProgressView: UIProgressView?
     private var sdkFallbackAttempted = false
+    private var sdkStatusTimer: Timer?
+    private var lastKnownSDKInstalled = false
     
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -39,6 +41,36 @@ class ToolChainViewController: NXUITableViewController, URLSessionDownloadDelega
         
         self.tableView.translatesAutoresizingMaskIntoConstraints = false
         self.tableView.rowHeight = UITableView.automaticDimension
+        lastKnownSDKInstalled = FileManager.default.fileExists(atPath: NXBootstrap.shared().sdkURL.path)
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshSDKStatusIfNeeded()
+        if !lastKnownSDKInstalled {
+            sdkStatusTimer?.invalidate()
+            sdkStatusTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+                self?.refreshSDKStatusIfNeeded()
+            }
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        sdkStatusTimer?.invalidate()
+        sdkStatusTimer = nil
+    }
+
+    private func refreshSDKStatusIfNeeded() {
+        let installed = FileManager.default.fileExists(atPath: NXBootstrap.shared().sdkURL.path)
+        if installed != lastKnownSDKInstalled {
+            lastKnownSDKInstalled = installed
+            tableView.reloadSections(IndexSet(integer: 4), with: .automatic)
+        }
+        if installed {
+            sdkStatusTimer?.invalidate()
+            sdkStatusTimer = nil
+        }
     }
     
     override func numberOfSections(in tableView: UITableView) -> Int {
