@@ -220,107 +220,122 @@ class MCPServerViewController: NXUITableViewController {
     }
 }
 
-// MARK: - Built-in Guide Pages
+// MARK: - Built-in Guide Pages (Native Nyxian Theme)
+
+private struct MCPGuideSection {
+    let header: String?
+    let footer: String?
+    let rows: [MCPGuideRow]
+}
+
+private struct MCPGuideRow {
+    let title: String
+    let detail: String?
+    let copyValue: String?
+    let icon: String?
+}
 
 private final class MCPGuideListViewController: NXUITableViewController {
     private struct GuidePage {
         let title: String
         let subtitle: String
         let icon: String
-        let body: String
+        let sections: [MCPGuideSection]
     }
 
     private lazy var pages: [GuidePage] = {
         let ip = NXMCPServer.localIPAddress() ?? "127.0.0.1"
         let port = NXMCPServer.shared.port
+        let toolCount = NXMCPServer.shared.registeredTools().count
+        let snippet = """
+        {
+          "mcpServers": {
+            "nyxian": {
+              "command": "python",
+              "args": ["<REPO>/Tools/nyxian-mcp/nyxian_mcp.py"],
+              "env": {
+                "NYXIAN_MCP_URL": "http://\(ip):\(port)/mcp",
+                "NYXIAN_MCP_TOKEN": "\(NXMCPServer.shared.token)",
+                "NYXIAN_REPO_DIR": "<REPO>"
+              }
+            }
+          }
+        }
+        """
         return [
             GuidePage(
-                title: "1. Quick Start (First Run)",
+                title: "Quick Start",
                 subtitle: "Connect a new AI chat in 30 seconds",
                 icon: "bolt.fill",
-                body: """
-                1. Turn on Enable MCP Server in Settings -> MCP Server.
-                2. Tap "Copy AI Setup Prompt" to copy your endpoint URL, Bearer token, and the full list of \(NXMCPServer.shared.registeredTools().count) tools.
-                3. Paste that prompt into your AI chat or configure nyxian_mcp.py on your PC.
-                4. Keep Nyxian in the foreground (or enable Keep Screen Awake) during long builds and screenshots.
-                """
+                sections: [
+                    MCPGuideSection(header: "Steps", footer: nil, rows: [
+                        MCPGuideRow(title: "1. Enable MCP Server", detail: "Turn on Enable MCP Server in Settings → MCP Server.", copyValue: nil, icon: "1.circle.fill"),
+                        MCPGuideRow(title: "2. Copy AI Setup Prompt", detail: "Tap Copy AI Setup Prompt to copy your URL, token, and all \(toolCount) tools.", copyValue: NXMCPServer.shared.aiFirstRunPrompt(), icon: "2.circle.fill"),
+                        MCPGuideRow(title: "3. Paste into AI Chat", detail: "Paste the prompt into Cursor, Claude, or Antigravity—or configure nyxian_mcp.py on your PC.", copyValue: nil, icon: "3.circle.fill"),
+                        MCPGuideRow(title: "4. Keep Screen Awake", detail: "Enable Keep Screen Awake during long builds or screenshot testing.", copyValue: nil, icon: "4.circle.fill")
+                    ])
+                ]
             ),
             GuidePage(
-                title: "2. Wi-Fi, Tailscale & USB",
-                subtitle: "Choose the fastest way to reach your iPhone",
+                title: "Wi-Fi, Tailscale & USB",
+                subtitle: "Best ways to connect from your PC",
                 icon: "network",
-                body: """
-                Wi-Fi / LAN:
-                Use http://\(ip):\(port)/mcp directly when your PC and iPhone are on the same network.
-
-                Tailscale:
-                Use your iPhone's Tailscale 100.x.x.x IP on port \(port) from anywhere.
-
-                USB Cable (Fastest & Most Reliable):
-                Run on your PC:
-                  iproxy \(port) \(port)
-                Then connect to:
-                  http://127.0.0.1:\(port)/mcp
-                """
+                sections: [
+                    MCPGuideSection(header: "Wi-Fi / LAN", footer: "Tap to copy endpoint URL", rows: [
+                        MCPGuideRow(title: "Local Network Endpoint", detail: "http://\(ip):\(port)/mcp", copyValue: "http://\(ip):\(port)/mcp", icon: "wifi")
+                    ]),
+                    MCPGuideSection(header: "Tailscale", footer: nil, rows: [
+                        MCPGuideRow(title: "Remote Access", detail: "Use your iPhone's Tailscale 100.x.x.x IP on port \(port).", copyValue: nil, icon: "globe")
+                    ]),
+                    MCPGuideSection(header: "USB Cable (Fastest)", footer: "Tap either row to copy", rows: [
+                        MCPGuideRow(title: "Start USB Tunnel", detail: "iproxy \(port) \(port)", copyValue: "iproxy \(port) \(port)", icon: "cable.connector"),
+                        MCPGuideRow(title: "Localhost Endpoint", detail: "http://127.0.0.1:\(port)/mcp", copyValue: "http://127.0.0.1:\(port)/mcp", icon: "link")
+                    ])
+                ]
             ),
             GuidePage(
-                title: "3. PC Bridge Config (nyxian_mcp.py)",
-                subtitle: "Unified MCP for Cursor, Claude & Antigravity",
+                title: "PC Bridge Config",
+                subtitle: "Unified nyxian_mcp.py setup",
                 icon: "desktopcomputer",
-                body: """
-                Add this to your PC MCP client configuration:
-
-                {
-                  "mcpServers": {
-                    "nyxian": {
-                      "command": "python",
-                      "args": ["<REPO>/Tools/nyxian-mcp/nyxian_mcp.py"],
-                      "env": {
-                        "NYXIAN_MCP_URL": "http://\(ip):\(port)/mcp",
-                        "NYXIAN_MCP_TOKEN": "<YOUR_BEARER_TOKEN>",
-                        "NYXIAN_REPO_DIR": "<REPO>"
-                      }
-                    }
-                  }
-                }
-
-                The PC bridge automatically adds pc_push_project, pc_pull_project, pc_git_status, pc_git_pull, pc_git_push, device_screenshot, and device_syslog alongside Nyxian's on-device tools.
-                """
+                sections: [
+                    MCPGuideSection(header: "Client Config (Tap to Copy)", footer: "Includes pc_push_project, pc_pull_project, pc_git_*, device_screenshot, and device_syslog.", rows: [
+                        MCPGuideRow(title: "mcp_config.json Snippet", detail: snippet, copyValue: snippet, icon: "doc.on.doc")
+                    ])
+                ]
             ),
             GuidePage(
-                title: "4. Verify with curl",
-                subtitle: "Test health and auth from a terminal",
+                title: "Verify with curl",
+                subtitle: "Test health and auth from terminal",
                 icon: "terminal.fill",
-                body: """
-                Health check (no auth required):
-                  curl http://\(ip):\(port)/health
-
-                List tools (requires Bearer token):
-                  curl -X POST http://\(ip):\(port)/mcp \\
-                    -H "Authorization: Bearer <TOKEN>" \\
-                    -H "Content-Type: application/json" \\
-                    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-                """
+                sections: [
+                    MCPGuideSection(header: "Health Check", footer: "Tap to copy", rows: [
+                        MCPGuideRow(title: "GET /health", detail: "curl http://\(ip):\(port)/health", copyValue: "curl http://\(ip):\(port)/health", icon: "heart.text.square.fill")
+                    ]),
+                    MCPGuideSection(header: "List Tools", footer: "Tap to copy", rows: [
+                        MCPGuideRow(
+                            title: "POST /mcp (tools/list)",
+                            detail: "curl -X POST http://\(ip):\(port)/mcp -H \"Authorization: Bearer \(NXMCPServer.shared.token)\" -H \"Content-Type: application/json\" -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}'",
+                            copyValue: "curl -X POST http://\(ip):\(port)/mcp -H \"Authorization: Bearer \(NXMCPServer.shared.token)\" -H \"Content-Type: application/json\" -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}'",
+                            icon: "list.bullet.rectangle"
+                        )
+                    ])
+                ]
             ),
             GuidePage(
-                title: "5. Recommended AI Workflows",
+                title: "Recommended AI Workflows",
                 subtitle: "Edit, build, test, reset, and recover",
                 icon: "wand.and.stars",
-                body: """
-                Edit -> Build -> Verify Loop:
-                  1. pc_push_project or write_file / patch_file
-                  2. build_project (type: "run")
-                  3. get_diagnostics & get_build_log
-                  4. screenshot / get_crash_logs / read_crash_log
-
-                Clean-State App Testing:
-                  1. reset_app_data (wipes Documents, Caches, Preferences)
-                  2. restart_app (kills and relaunches fresh)
-
-                Stuck Build Recovery:
-                  1. doctor (checks free space, SDK, TrollStore, shell)
-                  2. clean_cache (scope: "project", "swift", or "all")
-                """
+                sections: [
+                    MCPGuideSection(header: "Edit → Build → Verify", footer: nil, rows: [
+                        MCPGuideRow(title: "1. Sync Code", detail: "pc_push_project, write_file, or patch_file", copyValue: nil, icon: "square.and.pencil"),
+                        MCPGuideRow(title: "2. Compile & Install", detail: "build_project (type: \"run\")", copyValue: nil, icon: "hammer.fill"),
+                        MCPGuideRow(title: "3. Inspect & Verify", detail: "get_diagnostics, get_build_log, screenshot, read_crash_log", copyValue: nil, icon: "checkmark.seal.fill")
+                    ]),
+                    MCPGuideSection(header: "Clean-State Testing & Recovery", footer: nil, rows: [
+                        MCPGuideRow(title: "Fresh App State", detail: "reset_app_data → restart_app", copyValue: nil, icon: "arrow.counterclockwise"),
+                        MCPGuideRow(title: "Stuck Build Recovery", detail: "doctor → clean_cache (project / swift / all)", copyValue: nil, icon: "stethoscope")
+                    ])
+                ]
             )
         ]
     }()
@@ -339,6 +354,7 @@ private final class MCPGuideListViewController: NXUITableViewController {
         let page = pages[indexPath.row]
         cell.imageView?.image = UIImage(systemName: page.icon)
         cell.textLabel?.text = page.title
+        cell.textLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
         cell.detailTextLabel?.text = page.subtitle
         cell.detailTextLabel?.textColor = .secondaryLabel
         cell.accessoryType = .disclosureIndicator
@@ -348,19 +364,18 @@ private final class MCPGuideListViewController: NXUITableViewController {
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         let page = pages[indexPath.row]
-        navigationController?.pushViewController(MCPTextDetailViewController(pageTitle: page.title, bodyText: page.body), animated: true)
+        navigationController?.pushViewController(MCPGuideDetailViewController(pageTitle: page.title, sections: page.sections), animated: true)
     }
 }
 
-private final class MCPTextDetailViewController: UIViewController {
+private final class MCPGuideDetailViewController: NXUITableViewController {
     private let pageTitle: String
-    private let bodyText: String
-    private let textView = UITextView()
+    private let sectionsData: [MCPGuideSection]
 
-    init(pageTitle: String, bodyText: String) {
+    init(pageTitle: String, sections: [MCPGuideSection]) {
         self.pageTitle = pageTitle
-        self.bodyText = bodyText
-        super.init(nibName: nil, bundle: nil)
+        self.sectionsData = sections
+        super.init(style: .insetGrouped)
     }
 
     required init?(coder: NSCoder) {
@@ -370,72 +385,157 @@ private final class MCPTextDetailViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = pageTitle
-        view.backgroundColor = .systemBackground
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "doc.on.doc"), style: .plain, target: self, action: #selector(copyBody))
-
-        textView.translatesAutoresizingMaskIntoConstraints = false
-        textView.isEditable = false
-        textView.font = .monospacedSystemFont(ofSize: 13.5, weight: .regular)
-        textView.text = bodyText
-        textView.textContainerInset = UIEdgeInsets(top: 16, left: 12, bottom: 24, right: 12)
-        view.addSubview(textView)
-
-        NSLayoutConstraint.activate([
-            textView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            textView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 64
     }
 
-    @objc private func copyBody() {
-        UIPasteboard.general.string = bodyText
-        NXAlertDiagnosticPresenter.notifyUser(with: .note, withMessage: "Copied to clipboard", withDelay: 0.0)
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        return sectionsData.count
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return sectionsData[section].rows.count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        return sectionsData[section].header
+    }
+
+    override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        return sectionsData[section].footer
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let row = sectionsData[indexPath.section].rows[indexPath.row]
+        let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+        if let icon = row.icon {
+            cell.imageView?.image = UIImage(systemName: icon)
+        }
+        cell.textLabel?.text = row.title
+        cell.textLabel?.font = .systemFont(ofSize: 15.5, weight: .semibold)
+        cell.textLabel?.numberOfLines = 0
+        cell.detailTextLabel?.text = row.detail
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.detailTextLabel?.numberOfLines = 0
+        if row.copyValue != nil {
+            cell.accessoryView = UIImageView(image: UIImage(systemName: "doc.on.doc"))
+            cell.accessoryView?.tintColor = .secondaryLabel
+        } else {
+            cell.selectionStyle = .none
+        }
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let row = sectionsData[indexPath.section].rows[indexPath.row]
+        if let copyValue = row.copyValue {
+            UIPasteboard.general.string = copyValue
+            NXAlertDiagnosticPresenter.notifyUser(with: .note, withMessage: "Copied to clipboard", withDelay: 0.0)
+        }
     }
 }
 
-// MARK: - Available Tools Browser
+// MARK: - Available Tools Browser (Categorized & Native Theme)
 
 private final class MCPToolsViewController: NXUITableViewController, UISearchResultsUpdating {
+    private struct ToolGroup {
+        let title: String
+        let icon: String
+        let tools: [[String: Any]]
+    }
+
     private let allTools: [[String: Any]] = NXMCPServer.shared.registeredTools()
-    private var filteredTools: [[String: Any]] = []
+    private var groupedTools: [ToolGroup] = []
     private let searchController = UISearchController(searchResultsController: nil)
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Available Tools"
-        filteredTools = allTools
         searchController.searchResultsUpdater = self
         searchController.obscuresBackgroundDuringPresentation = false
-        searchController.searchBar.placeholder = "Filter tools..."
+        searchController.searchBar.placeholder = "Search tools..."
         navigationItem.searchController = searchController
         definesPresentationContext = true
+        rebuildGroups(filter: "")
     }
 
-    func updateSearchResults(for searchController: UISearchController) {
-        let q = (searchController.searchBar.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if q.isEmpty {
-            filteredTools = allTools
-        } else {
-            filteredTools = allTools.filter {
-                let name = $0["name"] as? String ?? ""
-                let desc = $0["description"] as? String ?? ""
-                return name.localizedCaseInsensitiveContains(q) || desc.localizedCaseInsensitiveContains(q)
-            }
+    private func displayTitle(for rawName: String) -> String {
+        return rawName.split(separator: "_").map { part in
+            let s = String(part)
+            if ["ipa", "url", "dir"].contains(s) { return s.uppercased() }
+            return s.capitalized
+        }.joined(separator: " ")
+    }
+
+    private func category(for toolName: String) -> (title: String, icon: String, order: Int) {
+        switch toolName {
+        case "list_projects", "create_project", "rename_project", "delete_project", "get_project_config", "update_project_config":
+            return ("Projects", "folder.fill", 0)
+        case "list_files", "read_file", "write_file", "patch_file", "delete_file", "search_in_project":
+            return ("Files & Search", "doc.text.fill", 1)
+        case "build_project", "get_build_status", "get_diagnostics", "get_build_log", "clean_cache":
+            return ("Build & Diagnostics", "hammer.fill", 2)
+        case "install_ipa", "uninstall_app", "launch_app", "kill_app", "restart_app", "reset_app_data", "list_apps", "screenshot", "get_crash_logs", "read_crash_log":
+            return ("App Testing & Logs", "iphone", 3)
+        default:
+            return ("System & Shell", "terminal.fill", 4)
+        }
+    }
+
+    private func rebuildGroups(filter: String) {
+        let q = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matching = allTools.filter { tool in
+            guard !q.isEmpty else { return true }
+            let name = tool["name"] as? String ?? ""
+            let desc = tool["description"] as? String ?? ""
+            return name.localizedCaseInsensitiveContains(q)
+                || displayTitle(for: name).localizedCaseInsensitiveContains(q)
+                || desc.localizedCaseInsensitiveContains(q)
+        }
+
+        var buckets: [Int: (title: String, icon: String, list: [[String: Any]])] = [:]
+        for tool in matching {
+            let name = tool["name"] as? String ?? ""
+            let cat = category(for: name)
+            var current = buckets[cat.order] ?? (cat.title, cat.icon, [])
+            current.list.append(tool)
+            buckets[cat.order] = current
+        }
+
+        groupedTools = buckets.keys.sorted().compactMap { key in
+            guard let b = buckets[key] else { return nil }
+            return ToolGroup(title: b.title, icon: b.icon, tools: b.list)
         }
         tableView.reloadData()
     }
 
+    func updateSearchResults(for searchController: UISearchController) {
+        rebuildGroups(filter: searchController.searchBar.text ?? "")
+    }
+
+    override func numberOfSections(in tableView: UITableView) -> Int {
+        return groupedTools.count
+    }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        return groupedTools[section].title
+    }
+
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return filteredTools.count
+        return groupedTools[section].tools.count
     }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "ToolCell") ?? UITableViewCell(style: .subtitle, reuseIdentifier: "ToolCell")
-        let tool = filteredTools[indexPath.row]
-        cell.textLabel?.text = tool["name"] as? String ?? ""
-        cell.textLabel?.font = .monospacedSystemFont(ofSize: 15, weight: .semibold)
-        cell.detailTextLabel?.text = tool["description"] as? String ?? ""
+        let group = groupedTools[indexPath.section]
+        let tool = group.tools[indexPath.row]
+        let rawName = tool["name"] as? String ?? ""
+        let desc = tool["description"] as? String ?? ""
+        cell.imageView?.image = UIImage(systemName: group.icon)
+        cell.textLabel?.text = displayTitle(for: rawName)
+        cell.textLabel?.font = .systemFont(ofSize: 16, weight: .semibold)
+        cell.detailTextLabel?.text = "\(rawName) — \(desc)"
         cell.detailTextLabel?.textColor = .secondaryLabel
         cell.detailTextLabel?.numberOfLines = 2
         cell.accessoryType = .disclosureIndicator
@@ -444,38 +544,76 @@ private final class MCPToolsViewController: NXUITableViewController, UISearchRes
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let tool = filteredTools[indexPath.row]
-        let name = tool["name"] as? String ?? "Tool"
+        let tool = groupedTools[indexPath.section].tools[indexPath.row]
+        let rawName = tool["name"] as? String ?? "tool"
+        let niceTitle = displayTitle(for: rawName)
         let desc = tool["description"] as? String ?? ""
         let schema = tool["inputSchema"] as? [String: Any] ?? [:]
         let props = schema["properties"] as? [String: [String: Any]] ?? [:]
         let required = Set(schema["required"] as? [String] ?? [])
 
-        var lines: [String] = [desc, "", "Parameters:"]
+        var sections: [MCPGuideSection] = [
+            MCPGuideSection(header: "Overview", footer: "Tap Tool Identifier to copy", rows: [
+                MCPGuideRow(title: niceTitle, detail: desc, copyValue: nil, icon: "info.circle.fill"),
+                MCPGuideRow(title: "Tool Identifier", detail: rawName, copyValue: rawName, icon: "tag.fill")
+            ])
+        ]
+
         if props.isEmpty {
-            lines.append("  (none)")
+            sections.append(MCPGuideSection(header: "Parameters", footer: nil, rows: [
+                MCPGuideRow(title: "No Parameters Required", detail: "Call with an empty arguments object {}", copyValue: nil, icon: "checkmark.circle")
+            ]))
         } else {
-            for key in props.keys.sorted() {
+            let paramRows = props.keys.sorted().map { key -> MCPGuideRow in
                 let info = props[key] ?? [:]
                 let type = info["type"] as? String ?? "any"
-                let reqMark = required.contains(key) ? " [required]" : ""
-                let pDesc = (info["description"] as? String).map { " - \($0)" } ?? ""
-                lines.append("  • \(key) (\(type))\(reqMark)\(pDesc)")
+                let req = required.contains(key) ? "Required • \(type)" : "Optional • \(type)"
+                let pDesc = (info["description"] as? String).map { "\n\($0)" } ?? ""
+                return MCPGuideRow(title: key, detail: "\(req)\(pDesc)", copyValue: key, icon: required.contains(key) ? "exclamationmark.circle.fill" : "slider.horizontal.3")
             }
+            sections.append(MCPGuideSection(header: "Parameters", footer: nil, rows: paramRows))
         }
-        navigationController?.pushViewController(MCPTextDetailViewController(pageTitle: name, bodyText: lines.joined(separator: "\n")), animated: true)
+
+        var sampleArgs: [String: Any] = [:]
+        for key in props.keys.sorted() where required.contains(key) {
+            let t = props[key]?["type"] as? String ?? "string"
+            sampleArgs[key] = (t == "integer") ? 1 : (t == "boolean" ? true : "<\(key)>")
+        }
+        let exampleObj: [String: Any] = [
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": ["name": rawName, "arguments": sampleArgs]
+        ]
+        if let exData = try? JSONSerialization.data(withJSONObject: exampleObj, options: [.prettyPrinted, .sortedKeys]),
+           let exStr = String(data: exData, encoding: .utf8) {
+            sections.append(MCPGuideSection(header: "Example Request (Tap to Copy)", footer: nil, rows: [
+                MCPGuideRow(title: "JSON-RPC Payload", detail: exStr, copyValue: exStr, icon: "curlybraces")
+            ]))
+        }
+
+        navigationController?.pushViewController(MCPGuideDetailViewController(pageTitle: niceTitle, sections: sections), animated: true)
     }
 }
 
-// MARK: - Debug Logs Viewer
+// MARK: - Debug Logs Viewer (Native Theme)
 
-private final class MCPDebugLogViewController: UIViewController {
-    private let textView = UITextView()
+private final class MCPDebugLogViewController: NXUITableViewController {
+    private var logLines: [String] = []
+
+    init() {
+        super.init(style: .insetGrouped)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "MCP Debug Logs"
-        view.backgroundColor = .systemBackground
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 48
 
         let refreshBtn = UIBarButtonItem(barButtonSystemItem: .refresh, target: self, action: #selector(refreshLog))
         let shareBtn = UIBarButtonItem(barButtonSystemItem: .action, target: self, action: #selector(shareLog))
@@ -483,24 +621,16 @@ private final class MCPDebugLogViewController: UIViewController {
         clearBtn.tintColor = .systemRed
         navigationItem.rightBarButtonItems = [clearBtn, shareBtn, refreshBtn]
 
-        textView.translatesAutoresizingMaskIntoConstraints = false
-        textView.isEditable = false
-        textView.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        textView.textContainerInset = UIEdgeInsets(top: 12, left: 10, bottom: 20, right: 10)
-        view.addSubview(textView)
-
-        NSLayoutConstraint.activate([
-            textView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            textView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
-        ])
-
         refreshLog()
     }
 
     @objc private func refreshLog() {
-        textView.text = NXMCPServer.shared.readDebugLog()
+        let raw = NXMCPServer.shared.readDebugLog()
+        logLines = raw.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        if logLines.isEmpty {
+            logLines = ["No debug logs recorded yet."]
+        }
+        tableView.reloadData()
     }
 
     @objc private func shareLog() {
@@ -513,5 +643,23 @@ private final class MCPDebugLogViewController: UIViewController {
         NXMCPServer.shared.clearDebugLogs()
         refreshLog()
         NXAlertDiagnosticPresenter.notifyUser(with: .note, withMessage: "Debug logs cleared", withDelay: 0.0)
+    }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return logLines.count
+    }
+
+    override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "LogCell") ?? UITableViewCell(style: .default, reuseIdentifier: "LogCell")
+        cell.textLabel?.text = logLines[indexPath.row]
+        cell.textLabel?.font = .systemFont(ofSize: 13.5, weight: .regular)
+        cell.textLabel?.numberOfLines = 0
+        return cell
+    }
+
+    override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        UIPasteboard.general.string = logLines[indexPath.row]
+        NXAlertDiagnosticPresenter.notifyUser(with: .note, withMessage: "Copied log line", withDelay: 0.0)
     }
 }
