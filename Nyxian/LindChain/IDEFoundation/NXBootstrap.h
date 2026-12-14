@@ -45,6 +45,7 @@
 
 - (instancetype _Nonnull)init;
 + (instancetype _Nonnull)shared;
++ (void)setOverrideRootPath:(NSString * _Nullable)path;
 
 - (void)bootstrap;
 

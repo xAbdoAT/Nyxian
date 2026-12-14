@@ -31,6 +31,8 @@ final class NXMCPServer: NSObject {
     private var keepAlivePlayer: AVAudioPlayerNode?
     private var observersInstalled = false
     private(set) var isRunning: Bool = false
+    var isHeadlessDaemon: Bool = false
+    private(set) var isRemoteDaemonActive: Bool = false
     private(set) var lastError: String?
     private(set) var lastBuildSummary: [String: Any] = [:]
 
@@ -126,6 +128,7 @@ final class NXMCPServer: NSObject {
         get { UserDefaults.standard.bool(forKey: Self.enabledKey) }
         set {
             UserDefaults.standard.set(newValue, forKey: Self.enabledKey)
+            if !isHeadlessDaemon { syncSharedConfig() }
             if newValue {
                 start()
             } else {
@@ -145,6 +148,7 @@ final class NXMCPServer: NSObject {
         set {
             let clamped = max(1024, min(65535, Int(newValue)))
             UserDefaults.standard.set(clamped, forKey: Self.portKey)
+            if !isHeadlessDaemon { syncSharedConfig() }
             if isRunning {
                 stop()
                 start()
@@ -189,7 +193,73 @@ final class NXMCPServer: NSObject {
         return generated
     }
 
+    private func sharedConfigURL() -> URL {
+        return NXBootstrap.shared().rootURL.appendingPathComponent("mcp_config.json")
+    }
+
+    func syncSharedConfig() {
+        let dict: [String: Any] = [
+            "enabled": isEnabled,
+            "port": Int(port),
+            "token": token,
+            "keep_awake": keepAwake,
+            "background_keep_alive": backgroundKeepAlive,
+            "debug_logging": isDebugLoggingEnabled
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: sharedConfigURL(), options: .atomic)
+        }
+    }
+
+    func reloadFromSharedConfig() {
+        guard let data = try? Data(contentsOf: sharedConfigURL()),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return
+        }
+        if let tok = dict["token"] as? String, !tok.isEmpty {
+            UserDefaults.standard.set(tok, forKey: Self.tokenKey)
+        }
+        if let p = dict["port"] as? Int, p >= 1024, p <= 65535 {
+            UserDefaults.standard.set(p, forKey: Self.portKey)
+        }
+        if let dbg = dict["debug_logging"] as? Bool {
+            UserDefaults.standard.set(dbg, forKey: Self.debugLoggingKey)
+        }
+        if let enabled = dict["enabled"] as? Bool {
+            UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+        }
+    }
+
+    func isDaemonReachableLocally() -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/health") else { return false }
+        var req = URLRequest(url: url, timeoutInterval: 0.6)
+        req.httpMethod = "GET"
+        let sem = DispatchSemaphore(value: 0)
+        var ok = false
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200,
+               let data = data,
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (obj["ok"] as? Bool) == true {
+                ok = true
+            }
+            sem.signal()
+        }.resume()
+        _ = sem.wait(timeout: .now() + 0.8)
+        return ok
+    }
+
     func startIfEnabled() {
+        if !isHeadlessDaemon {
+            syncSharedConfig()
+            if isDaemonReachableLocally() {
+                isRemoteDaemonActive = true
+                isRunning = false
+                notifyChange()
+                return
+            }
+            isRemoteDaemonActive = false
+        }
         if isEnabled && !isRunning {
             start()
         }
@@ -260,11 +330,13 @@ final class NXMCPServer: NSObject {
     }
 
     private func applyKeepAwake() {
-        DispatchQueue.main.async {
-            UIApplication.shared.isIdleTimerDisabled = (self.isEnabled && self.keepAwake)
+        if !isHeadlessDaemon {
+            DispatchQueue.main.async {
+                UIApplication.shared.isIdleTimerDisabled = (self.isEnabled && self.keepAwake)
+            }
+            installLifecycleObservers()
+            updateBackgroundKeepAlive()
         }
-        installLifecycleObservers()
-        updateBackgroundKeepAlive()
     }
 
     private func installLifecycleObservers() {
@@ -350,6 +422,9 @@ final class NXMCPServer: NSObject {
     }
 
     private func notifyChange() {
+        if !isHeadlessDaemon {
+            syncSharedConfig()
+        }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
         }
@@ -683,7 +758,9 @@ final class NXMCPServer: NSObject {
             tool("reset_app_data", "Wipe an installed app's Documents, Caches, and Preferences for clean-state testing.", [
                 "bundle_id": ["type": "string"]
             ], ["bundle_id"]),
-            tool("doctor", "Run a full health check of iPhone storage, SDK, TrollStore binaries, shell, and MCP status.", [:])
+            tool("doctor", "Run a full health check of iPhone storage, SDK, jailbreak/TrollStore capabilities, shell, and MCP status.", [:]),
+            tool("respring", "Restart SpringBoard (sbreload / killall SpringBoard). Requires jailbreak.", [:]),
+            tool("refresh_icon_cache", "Refresh Home Screen icon cache (trollstorehelper refresh / uicache).", [:])
         ]
     }
 
@@ -1064,11 +1141,12 @@ final class NXMCPServer: NSObject {
             guard let bundleID = args["bundle_id"] as? String, !bundleID.isEmpty else {
                 return textResult("Missing bundle_id", isError: true)
             }
-            let tsHelper = (Bundle.main.bundlePath as NSString).appendingPathComponent("trollstorehelper")
-            guard FileManager.default.isExecutableFile(atPath: tsHelper) else {
-                return textResult("trollstorehelper not available", isError: true)
+            do {
+                try NXTrollStoreSupport.uninstallApplication(withBundleIdentifier: bundleID)
+                return jsonResult(["ok": true, "bundle_id": bundleID])
+            } catch {
+                return textResult(error.localizedDescription, isError: true)
             }
-            return runProcess(tsHelper, args: ["uninstall", bundleID])
 
         case "launch_app":
             guard let bundleID = args["bundle_id"] as? String else {
@@ -1142,6 +1220,9 @@ final class NXMCPServer: NSObject {
             return textResult(String(decoding: slice, as: UTF8.self))
 
         case "screenshot":
+            if isHeadlessDaemon {
+                return textResult("Nyxian is running in headless daemon mode (UI closed). Open Nyxian or use PC USB device_screenshot to capture the device screen.", isError: true)
+            }
             let sem = DispatchSemaphore(value: 0)
             var pngBase64: String?
             DispatchQueue.main.async {
@@ -1215,12 +1296,17 @@ final class NXMCPServer: NSObject {
 
         case "get_device_info":
             let dev = UIDevice.current
+            let jb = NXJailbreakEnvironment.shared
             return jsonResult([
                 "model": dev.model,
                 "system_name": dev.systemName,
                 "system_version": dev.systemVersion,
                 "trollstore": NXTrollStoreSupport.isTrollStoreAvailable(),
                 "trollstore_mode": NXTrollStoreSupport.useTrollStoreMode(),
+                "jailbreak_type": jb.type.rawValue,
+                "jailbreak_root": jb.rootPrefix ?? "",
+                "headless_daemon": isHeadlessDaemon,
+                "capabilities": jb.capabilities,
                 "ip": Self.localIPAddress() ?? "unknown",
                 "mcp_port": Int(port)
             ])
@@ -1334,6 +1420,7 @@ final class NXMCPServer: NSObject {
             let freeBytes = vals?.volumeAvailableCapacityForImportantUsage ?? 0
             let totalBytes = Int64(vals?.volumeTotalCapacity ?? 0)
             let dev = UIDevice.current
+            let jb = NXJailbreakEnvironment.shared
             return jsonResult([
                 "device": [
                     "model": dev.model,
@@ -1349,16 +1436,38 @@ final class NXMCPServer: NSObject {
                     "ldid_bundled": fm.isExecutableFile(atPath: "\(bundlePath)/ldid"),
                     "trollstorehelper_bundled": fm.isExecutableFile(atPath: "\(bundlePath)/trollstorehelper"),
                     "ct_bypass_bundled": fm.isExecutableFile(atPath: "\(bundlePath)/ct_bypass"),
-                    "shell_path": findShellPath() ?? "none"
+                    "shell_path": jb.shellPath ?? "none",
+                    "jailbreak_type": jb.type.rawValue,
+                    "jailbreak_root": jb.rootPrefix ?? "",
+                    "capabilities": jb.capabilities
                 ],
                 "ide": [
                     "project_count": allProjects().count,
                     "building": NXBuilder.builds,
+                    "headless_daemon": isHeadlessDaemon,
                     "mcp_port": Int(port),
                     "mcp_ip": Self.localIPAddress() ?? "unknown",
                     "debug_logging": isDebugLoggingEnabled
                 ]
             ])
+
+        case "respring":
+            let res = NXJailbreakEnvironment.shared.respring()
+            return jsonResult(["ok": res.exitCode == 0, "exit_code": res.exitCode, "output": res.output], isError: res.exitCode != 0)
+
+        case "refresh_icon_cache":
+            if NXTrollStoreSupport.isTrollStoreAvailable() {
+                do {
+                    try NXTrollStoreSupport.refreshIconCache()
+                    return jsonResult(["ok": true, "method": "trollstorehelper"])
+                } catch {
+                    if !NXJailbreakEnvironment.shared.isJailbroken {
+                        return textResult(error.localizedDescription, isError: true)
+                    }
+                }
+            }
+            let res = NXJailbreakEnvironment.shared.runShell("uicache -a")
+            return jsonResult(["ok": res.exitCode == 0, "exit_code": res.exitCode, "output": res.output], isError: res.exitCode != 0)
 
         default:
             return textResult("Unknown tool: \(name)", isError: true)
@@ -1495,66 +1604,11 @@ final class NXMCPServer: NSObject {
     }
 
     private func findShellPath() -> String? {
-        var candidates = ["/var/jb/bin/sh", "/var/jb/usr/bin/sh", "/bin/sh", "/usr/bin/sh"]
-        let bundleRoot = "/var/containers/Bundle/Application"
-        if let entries = try? FileManager.default.contentsOfDirectory(atPath: bundleRoot) {
-            for entry in entries where entry.hasPrefix(".jbroot-") {
-                candidates.insert("\(bundleRoot)/\(entry)/bin/sh", at: 0)
-                candidates.insert("\(bundleRoot)/\(entry)/usr/bin/sh", at: 1)
-            }
-        }
-        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        return NXJailbreakEnvironment.shared.shellPath
     }
 
     private func runShellCommand(_ command: String) -> [String: Any] {
-        guard let shell = findShellPath() else {
-            return textResult("No executable shell found on device", isError: true)
-        }
-        var fds: [Int32] = [0, 0]
-        guard pipe(&fds) == 0 else {
-            return textResult("pipe() failed", isError: true)
-        }
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO)
-        posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO)
-        posix_spawn_file_actions_addclose(&actions, fds[0])
-        posix_spawn_file_actions_addclose(&actions, fds[1])
-
-        let shellDir = (shell as NSString).deletingLastPathComponent
-        let jbRoot = (shellDir as NSString).deletingLastPathComponent
-        let pathEnv = "PATH=\(jbRoot)/usr/bin:\(jbRoot)/bin:/var/jb/usr/bin:/var/jb/bin:/usr/bin:/bin"
-        var cEnv: [UnsafeMutablePointer<CChar>?] = [strdup(pathEnv), nil]
-        let args = [shell, "-c", command]
-        var cArgs: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) }
-        cArgs.append(nil)
-        defer {
-            cArgs.forEach { if let p = $0 { free(p) } }
-            cEnv.forEach { if let p = $0 { free(p) } }
-            posix_spawn_file_actions_destroy(&actions)
-        }
-
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, shell, &actions, nil, &cArgs, &cEnv)
-        close(fds[1])
-        guard rc == 0 else {
-            close(fds[0])
-            return textResult("posix_spawn failed (\(rc))", isError: true)
-        }
-
-        var output = Data()
-        var buf = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let n = read(fds[0], &buf, buf.count)
-            if n <= 0 { break }
-            output.append(buf, count: n)
-        }
-        close(fds[0])
-
-        var status: Int32 = 0
-        _ = waitpid(pid, &status, 0)
-        let exitCode = (status >> 8) & 0xff
-        let outStr = String(decoding: output, as: UTF8.self)
-        return jsonResult(["exit_code": exitCode, "output": outStr], isError: exitCode != 0)
+        let res = NXJailbreakEnvironment.shared.runShell(command)
+        return jsonResult(["exit_code": res.exitCode, "output": res.output], isError: res.exitCode != 0)
     }
 }

@@ -38,6 +38,7 @@ final class NXBuilder: NSObject {
     private let argsString: String
     
     static var builds: Bool = false
+    static var isHeadless: Bool = false
     
     init?(project: NXProject) {
         self.project = project
@@ -246,11 +247,11 @@ final class NXBuilder: NSObject {
     }
     
     func install(buildType: NXBuilder.BuildType, executablePathCallback: @escaping (String?) -> Void) throws {
-        let spinnerStart = DispatchWorkItem { XCButton.startSpinning() }
+        let spinnerStart = DispatchWorkItem { if !NXBuilder.isHeadless { XCButton.startSpinning() } }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0, execute: spinnerStart)
         defer {
             spinnerStart.cancel()
-            XCButton.stopSpinning()
+            if !NXBuilder.isHeadless { XCButton.stopSpinning() }
         }
         
         if buildType == .run {
@@ -384,7 +385,7 @@ final class NXBuilder: NSObject {
                              completion: @escaping (Bool,String?) -> Void) {
         project.projectConfig.reloadData()
         
-        XCButton.resetProgress()
+        if !NXBuilder.isHeadless { XCButton.resetProgress() }
         
         var execPath: String?
         
@@ -404,13 +405,13 @@ final class NXBuilder: NSObject {
                 func progressStage(systemName: String? = nil, increment: Double? = nil, handler: () throws -> Void) throws {
                     let doReset: Bool = (increment == nil)
                     if doReset, resetNeeded {
-                        XCButton.resetProgress()
+                        if !NXBuilder.isHeadless { XCButton.resetProgress() }
                         resetNeeded = false
                     }
-                    if let systemName = systemName { XCButton.switchImage(withSystemName: systemName, animated: true) }
+                    if let systemName = systemName, !NXBuilder.isHeadless { XCButton.switchImage(withSystemName: systemName, animated: true) }
                     try handler()
                     if !doReset, let increment = increment {
-                        XCButton.incrementProgress(withValue: increment)
+                        if !NXBuilder.isHeadless { XCButton.incrementProgress(withValue: increment) }
                         resetNeeded = true
                     }
                 }

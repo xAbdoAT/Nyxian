@@ -507,6 +507,60 @@ static int NXSpawnRoot(NSString *path, NSArray *args, NSString **stdOut, NSStrin
     return YES;
 }
 
++ (BOOL)uninstallApplicationWithBundleIdentifier:(NSString *)bundleIdentifier error:(NSError **)error
+{
+    if (bundleIdentifier.length == 0) {
+        if (error) {
+            *error = [self errorWithCode:9 description:@"Missing bundle identifier"];
+        }
+        return NO;
+    }
+    NSString *helperPath = [self helperPath];
+    BOOL isDirectory = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:helperPath isDirectory:&isDirectory] || isDirectory) {
+        if (error) {
+            *error = [self errorWithCode:13 description:@"Missing trollstorehelper in app bundle"];
+        }
+        return NO;
+    }
+    chmod(helperPath.fileSystemRepresentation, 0755);
+
+    NSString *stderrOutput = nil;
+    int ret = NXSpawnRoot(helperPath, @[@"uninstall", bundleIdentifier], nil, &stderrOutput);
+    if (ret != 0) {
+        if (error) {
+            NSString *message = stderrOutput.length ? stderrOutput : [NSString stringWithFormat:@"trollstorehelper returned %d", ret];
+            *error = [self errorWithCode:5 description:message];
+        }
+        return NO;
+    }
+    return YES;
+}
+
++ (BOOL)refreshIconCache:(NSError **)error
+{
+    NSString *helperPath = [self helperPath];
+    BOOL isDirectory = NO;
+    if (![NSFileManager.defaultManager fileExistsAtPath:helperPath isDirectory:&isDirectory] || isDirectory) {
+        if (error) {
+            *error = [self errorWithCode:13 description:@"Missing trollstorehelper in app bundle"];
+        }
+        return NO;
+    }
+    chmod(helperPath.fileSystemRepresentation, 0755);
+
+    NSString *stderrOutput = nil;
+    int ret = NXSpawnRoot(helperPath, @[@"refresh"], nil, &stderrOutput);
+    if (ret != 0) {
+        if (error) {
+            NSString *message = stderrOutput.length ? stderrOutput : [NSString stringWithFormat:@"trollstorehelper returned %d", ret];
+            *error = [self errorWithCode:5 description:message];
+        }
+        return NO;
+    }
+    return YES;
+}
+
 + (BOOL)openApplicationWithBundleIdentifier:(NSString *)bundleIdentifier error:(NSError **)error
 {
     if (bundleIdentifier.length == 0) {

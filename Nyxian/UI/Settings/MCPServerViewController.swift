@@ -26,7 +26,7 @@ class MCPServerViewController: NXUITableViewController {
     }
 
     override func numberOfSections(in tableView: UITableView) -> Int {
-        return 4
+        return 5
     }
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
@@ -35,6 +35,7 @@ class MCPServerViewController: NXUITableViewController {
         case 1: return 3 // Status, Endpoint URL, Port
         case 2: return 3 // Copy AI Setup Prompt, Copy Bearer Token, Regenerate Token
         case 3: return 3 // Setup Guide, Available Tools, Debug Logs
+        case 4: return 2 // Environment, Headless LaunchDaemon
         default: return 0
         }
     }
@@ -45,6 +46,7 @@ class MCPServerViewController: NXUITableViewController {
         case 1: return "Connection"
         case 2: return "Quick Setup & Auth"
         case 3: return "Reference & Logs"
+        case 4: return "Headless Mode (Jailbreak)"
         default: return nil
         }
     }
@@ -55,6 +57,13 @@ class MCPServerViewController: NXUITableViewController {
         }
         if section == 1, let err = NXMCPServer.shared.lastError {
             return "Last error: \(err)"
+        }
+        if section == 4 {
+            let jb = NXJailbreakEnvironment.shared
+            if jb.isJailbroken {
+                return "Installs a universal LaunchDaemon (\(jb.launchDaemonsDir ?? "")) running Nyxian --mcp-headless 24/7 even when the app is closed."
+            }
+            return "Headless LaunchDaemon requires a RootHide, Rootless, or Rootful jailbreak. Sideloaded & TrollStore-only devices can use Keep Alive in Background above."
         }
         return nil
     }
@@ -91,7 +100,10 @@ class MCPServerViewController: NXUITableViewController {
             let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
             cell.selectionStyle = .none
             cell.textLabel?.text = "Status"
-            if server.isRunning {
+            if server.isRemoteDaemonActive {
+                cell.detailTextLabel?.text = "Running (Headless Daemon)"
+                cell.detailTextLabel?.textColor = .systemGreen
+            } else if server.isRunning {
                 cell.detailTextLabel?.text = "Running"
                 cell.detailTextLabel?.textColor = .systemGreen
             } else if server.isEnabled {
@@ -166,6 +178,34 @@ class MCPServerViewController: NXUITableViewController {
             cell.accessoryType = .disclosureIndicator
             return cell
 
+        case (4, 0):
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            cell.selectionStyle = .none
+            cell.imageView?.image = UIImage(systemName: "cpu")
+            cell.textLabel?.text = "Environment"
+            cell.detailTextLabel?.text = NXJailbreakEnvironment.shared.displayName
+            cell.detailTextLabel?.textColor = NXJailbreakEnvironment.shared.isJailbroken ? .systemGreen : .secondaryLabel
+            return cell
+
+        case (4, 1):
+            let jb = NXJailbreakEnvironment.shared
+            let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
+            cell.imageView?.image = UIImage(systemName: "bolt.shield.fill")
+            cell.textLabel?.text = "Headless LaunchDaemon"
+            if !jb.isJailbroken {
+                cell.textLabel?.textColor = .secondaryLabel
+                cell.detailTextLabel?.text = "Requires Jailbreak"
+                cell.detailTextLabel?.textColor = .tertiaryLabel
+                cell.selectionStyle = .none
+            } else if jb.isHeadlessDaemonInstalled {
+                cell.detailTextLabel?.text = server.isRemoteDaemonActive ? "Active (Tap to Remove)" : "Installed (Tap to Remove)"
+                cell.detailTextLabel?.textColor = .systemGreen
+            } else {
+                cell.detailTextLabel?.text = "Tap to Install & Start"
+                cell.detailTextLabel?.textColor = view.tintColor
+            }
+            return cell
+
         default:
             return UITableViewCell()
         }
@@ -222,6 +262,38 @@ class MCPServerViewController: NXUITableViewController {
 
         case (3, 2):
             navigationController?.pushViewController(MCPDebugLogViewController(), animated: true)
+
+        case (4, 1):
+            let jb = NXJailbreakEnvironment.shared
+            guard jb.isJailbroken else { break }
+            if jb.isHeadlessDaemonInstalled {
+                let alert = UIAlertController(title: "Remove Headless Daemon?", message: "This stops and removes \(NXJailbreakEnvironment.daemonLabel) from \(jb.launchDaemonsDir ?? "LaunchDaemons").", preferredStyle: .alert)
+                alert.addAction(UIAlertAction(title: "Remove", style: .destructive) { [weak self] _ in
+                    let res = jb.stopAndRemoveHeadlessDaemon()
+                    if res.ok {
+                        server.startIfEnabled()
+                    }
+                    self?.tableView.reloadData()
+                    let info = UIAlertController(title: res.ok ? "Removed" : "Error", message: res.message, preferredStyle: .alert)
+                    info.addAction(UIAlertAction(title: "OK", style: .default))
+                    self?.present(info, animated: true)
+                })
+                alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+                present(alert, animated: true)
+            } else {
+                server.syncSharedConfig()
+                guard let execPath = Bundle.main.executablePath else { break }
+                let dataDir = NXBootstrap.shared().rootURL.path
+                server.stop()
+                let res = jb.installAndStartHeadlessDaemon(executablePath: execPath, dataDirPath: dataDir)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                    server.startIfEnabled()
+                    self?.tableView.reloadData()
+                    let info = UIAlertController(title: res.ok ? "Headless Daemon Active" : "Daemon Failed", message: res.message, preferredStyle: .alert)
+                    info.addAction(UIAlertAction(title: "OK", style: .default))
+                    self?.present(info, animated: true)
+                }
+            }
 
         default:
             break

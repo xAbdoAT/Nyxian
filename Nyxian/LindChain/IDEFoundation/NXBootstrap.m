@@ -32,6 +32,8 @@
 
 extern BOOL PEURLIsContainedIn(NSURL *candidate, NSURL *root);
 
+static NSString *gNXBootstrapOverrideRootPath = nil;
+
 @interface NXBootstrap ()
 
 @property (readwrite) UInt64 version;
@@ -59,10 +61,25 @@ extern BOOL PEURLIsContainedIn(NSURL *candidate, NSURL *root);
     return bootstrapSingleton;
 }
 
++ (void)setOverrideRootPath:(NSString *)path
+{
+    if (path.length > 0) {
+        gNXBootstrapOverrideRootPath = [path copy];
+    }
+}
+
 - (NSURL*)rootURL
 {
     dispatch_once(&_gatherRootURLOnce, ^{
-        _rootURL = [NSURL fileURLWithPath:[[@"/private" stringByAppendingPathComponent:NSHomeDirectory()] stringByAppendingPathComponent:@"Documents"]];
+        NSString *override = gNXBootstrapOverrideRootPath;
+        if (override.length == 0) {
+            override = NSProcessInfo.processInfo.environment[@"NYXIAN_DATA_DIR"];
+        }
+        if (override.length > 0) {
+            _rootURL = [NSURL fileURLWithPath:override];
+        } else {
+            _rootURL = [NSURL fileURLWithPath:[[@"/private" stringByAppendingPathComponent:NSHomeDirectory()] stringByAppendingPathComponent:@"Documents"]];
+        }
     });
     return _rootURL;
 }
