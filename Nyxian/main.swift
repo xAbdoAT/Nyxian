@@ -12,14 +12,15 @@ import UIKit
 let args = CommandLine.arguments
 if args.contains("--mcp-headless") {
     if let idx = args.firstIndex(of: "--data-dir"), idx + 1 < args.count {
-        NXBootstrap.setOverrideRootPath(args[idx + 1])
+        setenv("NYXIAN_DATA_DIR", args[idx + 1], 1)
     }
-    NXBuilder.isHeadless = true
-    NXMCPServer.shared.isHeadlessDaemon = true
-    NXMCPServer.shared.reloadFromSharedConfig()
-    NXMCPServer.shared.start()
-    CFRunLoopRun()
-    exit(0)
+    if let fwPath = Bundle.main.privateFrameworksURL?.appendingPathComponent("SuperSlot.dylib").path,
+       dlopen(fwPath, RTLD_NOW) != nil,
+       let serverClass = NSClassFromString("NXMCPServer") as? NSObject.Type {
+        _ = serverClass.perform(NSSelectorFromString("startHeadless"))
+        CFRunLoopRun()
+    }
+    exit(1)
 } else {
     UIApplicationMain(
         CommandLine.argc,

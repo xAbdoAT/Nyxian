@@ -12,6 +12,7 @@ import Network
 import Security
 import UIKit
 
+@objc(NXMCPServer)
 @objcMembers
 final class NXMCPServer: NSObject {
     static let shared = NXMCPServer()
@@ -247,6 +248,13 @@ final class NXMCPServer: NSObject {
         }.resume()
         _ = sem.wait(timeout: .now() + 0.8)
         return ok
+    }
+
+    @objc static func startHeadless() {
+        NXBuilder.isHeadless = true
+        shared.isHeadlessDaemon = true
+        shared.reloadFromSharedConfig()
+        shared.start()
     }
 
     func startIfEnabled() {
