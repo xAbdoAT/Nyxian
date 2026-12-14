@@ -215,17 +215,17 @@ final class NXJailbreakEnvironment: NSObject {
             return (false, "Headless LaunchDaemon requires a Rootful, Rootless, or RootHide jailbreak.")
         }
 
+        let shell = shellPath ?? "/bin/sh"
+        let safeExec = executablePath.replacingOccurrences(of: "'", with: "'\\''")
+        let safeData = dataDirPath.replacingOccurrences(of: "'", with: "'\\''")
+        let launchCmd = "exec '\(safeExec)' --mcp-headless --data-dir '\(safeData)' >> '\(safeData)/mcp-daemon.log' 2>&1"
+
         let plist: [String: Any] = [
             "Label": Self.daemonLabel,
-            "ProgramArguments": [executablePath, "--mcp-headless", "--data-dir", dataDirPath],
+            "ProgramArguments": [shell, "-c", launchCmd],
             "RunAtLoad": true,
             "KeepAlive": true,
-            "UserName": "root",
-            "EnvironmentVariables": [
-                "NYXIAN_DATA_DIR": dataDirPath
-            ],
-            "StandardOutPath": "\(dataDirPath)/mcp-daemon.log",
-            "StandardErrorPath": "\(dataDirPath)/mcp-daemon.log"
+            "UserName": "root"
         ]
 
         guard let data = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0),
