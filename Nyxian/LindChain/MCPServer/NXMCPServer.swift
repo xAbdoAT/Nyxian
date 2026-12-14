@@ -335,9 +335,9 @@ final class NXMCPServer: NSObject {
 
             self.keepAliveEngine = engine
             self.keepAlivePlayer = player
-            appendDebugLog("Background keep-alive audio session started")
+            debugLog("Background keep-alive audio session started")
         } catch {
-            appendDebugLog("Background keep-alive start failed: \(error.localizedDescription)")
+            debugLog("Background keep-alive start failed: \(error.localizedDescription)")
         }
     }
 
