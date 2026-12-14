@@ -191,17 +191,17 @@ class MCPServerViewController: NXUITableViewController {
             let jb = NXJailbreakEnvironment.shared
             let cell = UITableViewCell(style: .value1, reuseIdentifier: nil)
             cell.imageView?.image = UIImage(systemName: "bolt.shield.fill")
-            cell.textLabel?.text = "Headless LaunchDaemon"
+            cell.textLabel?.text = "Headless Daemon"
             if !jb.isJailbroken {
                 cell.textLabel?.textColor = .secondaryLabel
-                cell.detailTextLabel?.text = "Requires Jailbreak"
+                cell.detailTextLabel?.text = "Needs JB"
                 cell.detailTextLabel?.textColor = .tertiaryLabel
                 cell.selectionStyle = .none
             } else if jb.isHeadlessDaemonInstalled {
-                cell.detailTextLabel?.text = server.isRemoteDaemonActive ? "Active (Tap to Remove)" : "Installed (Tap to Remove)"
+                cell.detailTextLabel?.text = server.isRemoteDaemonActive ? "Active" : "Installed"
                 cell.detailTextLabel?.textColor = .systemGreen
             } else {
-                cell.detailTextLabel?.text = "Tap to Install & Start"
+                cell.detailTextLabel?.text = "Install"
                 cell.detailTextLabel?.textColor = view.tintColor
             }
             return cell

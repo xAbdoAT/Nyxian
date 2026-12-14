@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)openApplicationWithBundleIdentifier:(NSString *)bundleIdentifier error:(NSError **)error;
 + (NSString *)preferredLdidPath;
 + (BOOL)patchSwiftUICoreIfNeededAtPath:(NSString *)executablePath deploymentTarget:(nullable NSString *)deploymentTarget error:(NSError **)error;
++ (int)spawnRootBinary:(NSString *)path arguments:(NSArray<NSString *> *)arguments output:(NSString * _Nullable * _Nullable)output;
 
 @end
 

@@ -200,6 +200,16 @@ final class NXJailbreakEnvironment: NSObject {
         return (exitCode, text)
     }
 
+    func runShellAsRoot(_ command: String) -> (exitCode: Int32, output: String) {
+        guard let shell = shellPath else {
+            return (-1, "No executable shell found on device (requires jailbreak)")
+        }
+        var out: NSString? = nil
+        let wrapped = "export \(pathEnv); \(command)"
+        let rc = NXTrollStoreSupport.spawnRootBinary(shell, arguments: ["-c", wrapped], output: &out)
+        return (rc, (out as String?) ?? "")
+    }
+
     func installAndStartHeadlessDaemon(executablePath: String, dataDirPath: String) -> (ok: Bool, message: String) {
         guard isJailbroken, let daemonsDir = launchDaemonsDir, let plistPath = daemonPlistPath else {
             return (false, "Headless LaunchDaemon requires a Rootful, Rootless, or RootHide jailbreak.")
@@ -235,11 +245,11 @@ final class NXJailbreakEnvironment: NSObject {
         mkdir -p "\(daemonsDir)" && \
         cp "\(tmpPlist)" "\(plistPath)" && \
         chmod 644 "\(plistPath)" && \
-        chown 0:0 "\(plistPath)" 2>/dev/null || true; \
-        "\(lctl)" unload -w "\(plistPath)" 2>/dev/null || true; \
+        chown 0:0 "\(plistPath)" && \
+        ("\(lctl)" unload -w "\(plistPath)" 2>/dev/null || true) && \
         "\(lctl)" load -w "\(plistPath)"
         """
-        let res = runShell(cmd)
+        let res = runShellAsRoot(cmd)
         try? FileManager.default.removeItem(atPath: tmpPlist)
         if res.exitCode == 0 {
             return (true, "Installed & loaded \(plistPath)")
@@ -252,8 +262,8 @@ final class NXJailbreakEnvironment: NSObject {
             return (false, "No LaunchDaemons directory detected.")
         }
         let lctl = launchctlPath ?? "launchctl"
-        let cmd = "\"\(lctl)\" unload -w \"\(plistPath)\" 2>/dev/null || true; rm -f \"\(plistPath)\""
-        let res = runShell(cmd)
+        let cmd = "(\"\(lctl)\" unload -w \"\(plistPath)\" 2>/dev/null || true); rm -f \"\(plistPath)\""
+        let res = runShellAsRoot(cmd)
         if res.exitCode == 0 {
             return (true, "Unloaded & removed \(plistPath)")
         }
@@ -264,6 +274,6 @@ final class NXJailbreakEnvironment: NSObject {
         guard isJailbroken else {
             return (-1, "Respring requires a jailbreak.")
         }
-        return runShell("command -v sbreload >/dev/null 2>&1 && sbreload || killall -9 SpringBoard")
+        return runShellAsRoot("command -v sbreload >/dev/null 2>&1 && sbreload || killall -9 SpringBoard")
     }
 }

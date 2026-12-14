@@ -688,4 +688,18 @@ static int NXSpawnRoot(NSString *path, NSArray *args, NSString **stdOut, NSStrin
     return success;
 }
 
++ (int)spawnRootBinary:(NSString *)path arguments:(NSArray<NSString *> *)arguments output:(NSString * _Nullable * _Nullable)output
+{
+    NSString *stdOut = nil;
+    NSString *stdErr = nil;
+    int ret = NXSpawnRoot(path, arguments, &stdOut, &stdErr);
+    if (output) {
+        NSMutableString *combined = [NSMutableString string];
+        if (stdOut.length) [combined appendString:stdOut];
+        if (stdErr.length) [combined appendString:stdErr];
+        *output = combined.copy;
+    }
+    return ret;
+}
+
 @end
