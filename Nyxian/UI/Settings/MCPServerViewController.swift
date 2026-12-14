@@ -31,7 +31,7 @@ class MCPServerViewController: NXUITableViewController {
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 3 // Enable, Keep Awake, Debug Logging
+        case 0: return 4 // Enable, Keep Awake, Keep Alive in Background, Debug Logging
         case 1: return 3 // Status, Endpoint URL, Port
         case 2: return 3 // Copy AI Setup Prompt, Copy Bearer Token, Regenerate Token
         case 3: return 3 // Setup Guide, Available Tools, Debug Logs
@@ -50,6 +50,9 @@ class MCPServerViewController: NXUITableViewController {
     }
 
     override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        if section == 0 {
+            return "Keep Alive in Background uses a silent audio session (.mixWithOthers) so MCP stays reachable while testing other apps without interrupting music or calls."
+        }
         if section == 1, let err = NXMCPServer.shared.lastError {
             return "Last error: \(err)"
         }
@@ -73,6 +76,12 @@ class MCPServerViewController: NXUITableViewController {
             return cell
 
         case (0, 2):
+            let cell = tableView.dequeueReusableCell(withIdentifier: ToggleTableCell.reuseIdentifier, for: indexPath) as! ToggleTableCell
+            cell.configure(title: "Keep Alive in Background", key: NXMCPServer.backgroundKeepAliveKey, defaultValue: false)
+            cell.callback = { keepAlive in server.backgroundKeepAlive = keepAlive }
+            return cell
+
+        case (0, 3):
             let cell = tableView.dequeueReusableCell(withIdentifier: ToggleTableCell.reuseIdentifier, for: indexPath) as! ToggleTableCell
             cell.configure(title: "Debug Logging", key: NXMCPServer.debugLoggingKey, defaultValue: false)
             cell.callback = { enabled in server.isDebugLoggingEnabled = enabled }

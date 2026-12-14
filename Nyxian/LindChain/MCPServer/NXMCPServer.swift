@@ -6,6 +6,7 @@
  This file is part of Nyxian.
 */
 
+import AVFoundation
 import Foundation
 import Network
 import Security
@@ -19,12 +20,16 @@ final class NXMCPServer: NSObject {
     static let portKey = "NXMCPPort"
     static let tokenKey = "NXMCPToken"
     static let keepAwakeKey = "NXMCPKeepAwake"
+    static let backgroundKeepAliveKey = "NXMCPBackgroundKeepAlive"
     static let debugLoggingKey = "NXMCPDebugLogging"
     static let didChangeNotification = Notification.Name("NXMCPServerDidChange")
 
     private let queue = DispatchQueue(label: "com.nyxian.mcp.server", qos: .userInitiated)
     private let logLock = NSLock()
     private var listener: NWListener?
+    private var keepAliveEngine: AVAudioEngine?
+    private var keepAlivePlayer: AVAudioPlayerNode?
+    private var observersInstalled = false
     private(set) var isRunning: Bool = false
     private(set) var lastError: String?
     private(set) var lastBuildSummary: [String: Any] = [:]
@@ -158,6 +163,15 @@ final class NXMCPServer: NSObject {
         }
     }
 
+    var backgroundKeepAlive: Bool {
+        get { UserDefaults.standard.bool(forKey: Self.backgroundKeepAliveKey) }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.backgroundKeepAliveKey)
+            updateBackgroundKeepAlive()
+            notifyChange()
+        }
+    }
+
     var token: String {
         if let existing = UserDefaults.standard.string(forKey: Self.tokenKey), !existing.isEmpty {
             return existing
@@ -249,6 +263,90 @@ final class NXMCPServer: NSObject {
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = (self.isEnabled && self.keepAwake)
         }
+        installLifecycleObservers()
+        updateBackgroundKeepAlive()
+    }
+
+    private func installLifecycleObservers() {
+        guard !observersInstalled else { return }
+        observersInstalled = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioInterruption(_:)),
+            name: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance()
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleWillEnterForeground),
+            name: UIApplication.willEnterForegroundNotification,
+            object: nil
+        )
+    }
+
+    @objc private func handleAudioInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeValue = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeValue),
+              type == .ended else { return }
+        updateBackgroundKeepAlive()
+    }
+
+    @objc private func handleWillEnterForeground() {
+        if isEnabled && !isRunning {
+            start()
+        }
+        updateBackgroundKeepAlive()
+    }
+
+    private func updateBackgroundKeepAlive() {
+        let shouldRun = isEnabled && isRunning && backgroundKeepAlive
+        DispatchQueue.main.async {
+            if shouldRun {
+                self.startSilentAudioIfNeeded()
+            } else {
+                self.stopSilentAudio()
+            }
+        }
+    }
+
+    private func startSilentAudioIfNeeded() {
+        if let engine = keepAliveEngine, engine.isRunning { return }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+
+            let engine = AVAudioEngine()
+            let player = AVAudioPlayerNode()
+            let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1)!
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100) else { return }
+            buffer.frameLength = 44100
+            if let channelData = buffer.floatChannelData?[0] {
+                memset(channelData, 0, Int(buffer.frameLength) * MemoryLayout<Float>.size)
+            }
+
+            engine.attach(player)
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+            engine.mainMixerNode.outputVolume = 0.0
+            try engine.start()
+            player.scheduleBuffer(buffer, at: nil, options: .loops, completionHandler: nil)
+            player.play()
+
+            self.keepAliveEngine = engine
+            self.keepAlivePlayer = player
+            appendDebugLog("Background keep-alive audio session started")
+        } catch {
+            appendDebugLog("Background keep-alive start failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func stopSilentAudio() {
+        keepAlivePlayer?.stop()
+        keepAliveEngine?.stop()
+        keepAlivePlayer = nil
+        keepAliveEngine = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
     }
 
     private func notifyChange() {
