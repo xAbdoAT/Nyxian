@@ -86,7 +86,10 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
     private let imported: () -> Void
     private let onCancel: (() -> Void)?
     private var selected: Data?
-    private var selectedName = "Choose Certificate"
+    private var selectedName = "Choose Certificate (.p12)"
+    private var selectedProfile: Data? = NXBootSigningProfileData()
+    private var selectedProfileName = (NXBootSigningProfileData() != nil) ? "Using Embedded Profile" : "Choose Profile (.mobileprovision)"
+    private var pickingProfile = false
     private var password = ""
     private var message = ""
     private var working = false
@@ -114,16 +117,18 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
     }
     
     private func updateControls() {
-        let choose: NXRecoveryItem = NXRecoveryItem(title: selectedName) { [weak self] _ in self?.pick() }
+        let choose: NXRecoveryItem = NXRecoveryItem(title: selectedName) { [weak self] _ in self?.pick(profile: false) }
+        let chooseProfile: NXRecoveryItem = NXRecoveryItem(title: selectedProfileName) { [weak self] _ in self?.pick(profile: true) }
         let input: NXRecoveryItem = NXRecoveryItem(title: "Certificate password") { [weak self] _ in
             guard let self, !self.working else { return }
             self.canvas.focusCertificatePassword()
         }
         let submit: NXRecoveryItem = NXRecoveryItem(title: working ? "Validating certificate…" : "Validate and Continue") { [weak self] _ in self?.save() }
         choose.enabled = !working
+        chooseProfile.enabled = !working
         input.enabled = !working
-        submit.enabled = !working && selected != nil
-        var items: [NXRecoveryItem] = [choose, input, submit]
+        submit.enabled = !working && selected != nil && (selectedProfile ?? NXBootSigningProfileData()) != nil
+        var items: [NXRecoveryItem] = [choose, chooseProfile, input, submit]
         if let onCancel = self.onCancel {
             let back: NXRecoveryItem = NXRecoveryItem(title: "Back") { [weak self] _ in
                 self?.recoveryController.view.endEditing(true)
@@ -136,12 +141,13 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
         canvas.showCertificatePassword(password)
     }
     
-    private func pick() {
+    private func pick(profile: Bool) {
         guard !working else {
             return
         }
+        pickingProfile = profile
         recoveryController.view.endEditing(true)
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data], asCopy: true)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.data, .item], asCopy: true)
         picker.delegate = self
         picker.allowsMultipleSelection = false
         recoveryController.present(picker, animated: true)
@@ -156,20 +162,31 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
         do {
             let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size > 0 && size <= 16 * 1024 * 1024 else {
-                throw NSError(domain: "org.emexlabs.nyxian.boot-signing", code: 1, userInfo: [NSLocalizedDescriptionKey: "Choose a PKCS#12 certificate smaller than 16 MB."])
+                throw NSError(domain: "org.emexlabs.nyxian.boot-signing", code: 1, userInfo: [NSLocalizedDescriptionKey: "Choose a file smaller than 16 MB."])
             }
             let data = try Data(contentsOf: url)
             guard !data.isEmpty, data.count <= 16 * 1024 * 1024 else {
-                throw NSError(domain: "org.emexlabs.nyxian.boot-signing", code: 1, userInfo: [NSLocalizedDescriptionKey: "Choose a PKCS#12 certificate smaller than 16 MB."])
+                throw NSError(domain: "org.emexlabs.nyxian.boot-signing", code: 1, userInfo: [NSLocalizedDescriptionKey: "Choose a file smaller than 16 MB."])
             }
-            selected = data
-            selectedName = url.lastPathComponent
-            password = ""
-            message = ""
+            if pickingProfile {
+                selectedProfile = data
+                selectedProfileName = url.lastPathComponent
+                message = ""
+            } else {
+                selected = data
+                selectedName = url.lastPathComponent
+                password = ""
+                message = ""
+            }
         } catch {
-            selected = nil
-            selectedName = "Choose Certificate"
-            password = ""
+            if pickingProfile {
+                selectedProfile = NXBootSigningProfileData()
+                selectedProfileName = (selectedProfile != nil) ? "Using Embedded Profile" : "Choose Profile (.mobileprovision)"
+            } else {
+                selected = nil
+                selectedName = "Choose Certificate (.p12)"
+                password = ""
+            }
             message = error.localizedDescription
             UIAccessibility.post(notification: .announcement, argument: message)
         }
@@ -184,6 +201,10 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
             showMessage("Choose a certificate first.", isError: true)
             return
         }
+        guard let profile = selectedProfile ?? NXBootSigningProfileData() else {
+            showMessage("Choose a .mobileprovision profile first.", isError: true)
+            return
+        }
         
         recoveryController.view.endEditing(true)
         working = true
@@ -194,14 +215,15 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
             var failure: Error?
             do {
                 var validationError: NSError?
-                guard let profile = NXBootSigningProfileData(),
-                      NXBootValidateSigningIdentity(data, pass, profile, Bundle.main.bundleIdentifier ?? "", Date(), &validationError) != nil else {
-                    throw validationError ?? NSError(domain: "org.emexlabs.nyxian.boot-signing", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not read embedded.mobileprovision from Nyxian.app. Check the installed ap bundle and file permissions, then try again."])
+                guard NXBootValidateSigningIdentity(data, pass, profile, Bundle.main.bundleIdentifier ?? "", Date(), &validationError) != nil else {
+                    throw validationError ?? NSError(domain: "org.emexlabs.nyxian.boot-signing", code: 1, userInfo: [NSLocalizedDescriptionKey: "Signing certificate validation failed."])
                 }
                 let defaults = UserDefaults.standard
                 let oldData = defaults.object(forKey: "LCCertificateData")
                 let oldPassword = defaults.object(forKey: "LCCertificatePassword")
+                let oldProfile = defaults.object(forKey: "LCProfileData")
                 NXBootSigningSetCredential(data, pass)
+                NXBootSigningSetProfileData(profile)
                 if !CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication) {
                     if let oldData {
                         defaults.set(oldData, forKey: "LCCertificateData")
@@ -212,6 +234,11 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
                         defaults.set(oldPassword, forKey: "LCCertificatePassword")
                     } else {
                         defaults.removeObject(forKey: "LCCertificatePassword")
+                    }
+                    if let oldProfile {
+                        defaults.set(oldProfile, forKey: "LCProfileData")
+                    } else {
+                        defaults.removeObject(forKey: "LCProfileData")
                     }
                     CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
                     throw NSError(domain: "org.emexlabs.nyxian.boot-signing", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not save the signing certificate. Please try again."])

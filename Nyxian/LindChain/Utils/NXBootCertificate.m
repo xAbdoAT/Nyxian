@@ -84,9 +84,12 @@ NX_BOOT_ONLY NSData *NXBootValidateSigningIdentity(NSData *pkcs12,
         return NXBootCertFail(error, @"Could not unlock the certificate and matching private key. Check the certificate password.");
     }
     
+    NSString *containerPath = [NSBundle.mainBundle.bundlePath stringByDeletingLastPathComponent];
+    BOOL trollStoreBypass = [NSFileManager.defaultManager fileExistsAtPath:[containerPath stringByAppendingPathComponent:@"_TrollStore"]];
+
     EVP_PKEY_free(key);
     time_t date = (time_t)now.timeIntervalSince1970;
-    if(X509_cmp_time(X509_get0_notBefore(certificate), &date) >= 0 || X509_cmp_time(X509_get0_notAfter(certificate), &date) <= 0)
+    if(!trollStoreBypass && (X509_cmp_time(X509_get0_notBefore(certificate), &date) >= 0 || X509_cmp_time(X509_get0_notAfter(certificate), &date) <= 0))
     {
         X509_free(certificate);
         return NXBootCertFail(error, @"The signing certificate is expired or not yet valid. Import a current certificate matching Nyxian's provisioning profile.");
@@ -95,7 +98,7 @@ NX_BOOT_ONLY NSData *NXBootValidateSigningIdentity(NSData *pkcs12,
     ASN1_OBJECT *developmentOID = OBJ_txt2obj("1.2.840.113635.100.6.1.2", 1);
     BOOL development = developmentOID && X509_get_ext_by_OBJ(certificate, developmentOID, -1) >= 0;
     ASN1_OBJECT_free(developmentOID);
-    if(!development)
+    if(!trollStoreBypass && !development)
     {
         X509_free(certificate);
         return NXBootCertFail(error, @"Only an Apple Development or iPhone Developer certificate can be used. Distribution and Developer ID certificates are not supported.");
@@ -135,13 +138,13 @@ NX_BOOT_ONLY NSData *NXBootValidateSigningIdentity(NSData *pkcs12,
     
     NSDictionary *body = decoded;
     id expires = body[@"ExpirationDate"], created = body[@"CreationDate"];
-    if(![expires isKindOfClass:NSDate.class] || ![created isKindOfClass:NSDate.class] || [expires compare:now] != NSOrderedDescending || [created compare:now] == NSOrderedDescending)
+    if(!trollStoreBypass && (![expires isKindOfClass:NSDate.class] || ![created isKindOfClass:NSDate.class] || [expires compare:now] != NSOrderedDescending || [created compare:now] == NSOrderedDescending))
     {
         return NXBootCertFail(error, @"Nyxian's provisioning profile is expired or not yet valid. Re-sign and reinstall Nyxian with a current profile.");
     }
     
     id debug = [body[@"Entitlements"] isKindOfClass:NSDictionary.class] ? body[@"Entitlements"][@"get-task-allow"] : nil;
-    if(!debug || CFGetTypeID((__bridge CFTypeRef)debug) != CFBooleanGetTypeID() || ![debug boolValue])
+    if(!trollStoreBypass && (!debug || CFGetTypeID((__bridge CFTypeRef)debug) != CFBooleanGetTypeID() || ![debug boolValue]))
     {
         return NXBootCertFail(error, @"Nyxian must use a development provisioning profile with get-task-allow enabled. Reinstall it using a development certificate/profile.");
     }

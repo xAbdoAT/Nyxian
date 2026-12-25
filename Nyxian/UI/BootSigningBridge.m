@@ -48,4 +48,9 @@ NX_BOOT_ONLY void NXBootSigningSetCredential(NSData *data,
     LCUtils.certificatePassword = password;
 }
 
+NX_BOOT_ONLY void NXBootSigningSetProfileData(NSData *profileData)
+{
+    LCUtils.profileData = profileData;
+}
+
 #endif /* NX_ROM_BOOTLOADER */

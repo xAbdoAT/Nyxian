@@ -58,18 +58,24 @@ extern BOOL PEURLIsContainedIn(NSURL *candidate, NSURL *root);
 
 + (NSData *)profileData
 {
-    static dispatch_once_t onceToken;
-    static NSData *profileData = nil;
-    dispatch_once(&onceToken, ^{
-        NSURL *profilePath = [NSBundle.mainBundle URLForResource:@"embedded" withExtension:@"mobileprovision"];
-        if(profilePath == nil)
-        {
-            return;
-        }
-        
-        profileData = [NSData dataWithContentsOfURL:profilePath];
-    });
-    return profileData;
+    NSData *stored = [NSUserDefaults.standardUserDefaults dataForKey:@"LCProfileData"];
+    if (stored.length > 0) {
+        return stored;
+    }
+    NSURL *profilePath = [NSBundle.mainBundle URLForResource:@"embedded" withExtension:@"mobileprovision"];
+    if (profilePath == nil) {
+        return nil;
+    }
+    return [NSData dataWithContentsOfURL:profilePath];
+}
+
++ (void)setProfileData:(NSData *)profileData
+{
+    if (profileData.length > 0) {
+        [NSUserDefaults.standardUserDefaults setObject:profileData forKey:@"LCProfileData"];
+    } else {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"LCProfileData"];
+    }
 }
 
 #pragma mark Code signing
