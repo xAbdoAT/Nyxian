@@ -38,6 +38,7 @@ static bool IsWipeHome(const NXTWRPModel& m) {return m.header=="Wipe" && m.title
 static bool IsAdvancedWipe(const NXTWRPModel& m) {return m.header=="Wipe\nAdvanced Wipe" && m.titles.size()==5;}
 static bool IsFormatData(const NXTWRPModel& m) {return m.header=="Wipe\nFormat Data" && m.titles.size()==3;}
 static bool HasTextInput(const NXTWRPModel& m) {return m.certificate || IsFormatData(m) || NXTWRPIsFileManagerInput(m) || NXTWRPIsBootArgumentsInput(m);}
+static int CertificateSubmitIndex(const NXTWRPModel& m) {return (m.titles.size() >= 4) ? 3 : 2;}
 static bool IsFileManagerPage(const NXTWRPModel& m) {return NXTWRPIsFileManagerOptions(m) || NXTWRPIsFileManagerConfirm(m) || NXTWRPIsFileManagerInput(m);}
 // "{@fm_copy_file_btn=Copy File}" -> "Copy File": the English default of a TWRP string resource
 static std::string DefaultText(std::string t) {
@@ -452,7 +453,10 @@ public:
         }
     }
     int NotifyTouch(TOUCH_STATE state,int x,int y) override {
-        if(active->model.certificate && (active->model.enabled.size()<3 || !active->model.enabled[2]))return -1;
+        if(active->model.certificate) {
+            int submitIdx = CertificateSubmitIndex(active->model);
+            if((int)active->model.enabled.size() <= submitIdx || !active->model.enabled[submitIdx]) return -1;
+        }
         active->sliderInput=true;int result=GUISlider::NotifyTouch(state,x,y);active->sliderInput=false;return result;
     }
 };
@@ -528,7 +532,7 @@ void nx_twrp_action(const std::string& function,const std::string& arg) {
     if(function=="nyxianformat") {if(!IsFormatData(m) || DataManager::GetStrValue("nx_certificate_password")!="yes")return;index=1;}
     if(IsFormatData(m) && index==1 && DataManager::GetStrValue("nx_certificate_password")!="yes")return;
     if(index>=0 && index==WipeSliderIndex(m) && !active->sliderInput)return;
-    if(((m.confirmation && index==1) || (m.certificate && index==2)) && !active->sliderInput)return;
+    if(((m.confirmation && index==1) || (m.certificate && index==CertificateSubmitIndex(m))) && !active->sliderInput)return;
     if(!m.console && index>=0 && index<(int)m.titles.size() && index<(int)m.enabled.size() && m.enabled[index]) active->events.push_back({NXTWRPEvent::Select,index});
 }
 static void CheckXMLNodes(xml_node<>* n,size_t& count,int depth=0) {
@@ -869,12 +873,25 @@ void NXTWRPEngine::build() {
                 bool enabled=index<(int)model.enabled.size() && model.enabled[index];
                 return "<button style=\"main_button_half_height_full_width\"><placement x=\"36\" y=\""+std::to_string(y)+"\"/><font resource=\"font_m\" color=\""+std::string(enabled?"%text_color%":"#999999")+"\"/><text>"+Escape(model.titles[index])+"</text><action function=\"nyxian\">"+std::to_string(index)+"</action></button>";
             };
-            xml+="<textbox style=\"scrolllist\"><placement x=\"36\" y=\"280\" w=\"1008\" h=\"112\"/><font resource=\"font_m\" spacing=\"8\" color=\"%text_color%\"/><text>Choose your PKCS#12 certificate to continue.</text></textbox>";
-            xml+=button(0,416);
-            xml+="<text style=\"text_m\"><placement x=\"72\" y=\"600\"/><text>Password</text></text><input><placement x=\"72\" y=\"664\" w=\"936\" h=\"112\"/><font resource=\"font_m\" color=\"%text_color%\"/><background color=\"#333333\"/><cursor color=\"%accent_color%\" width=\"3\" hasfocus=\"1\"/><data name=\"nx_certificate_password\" mask=\"*\"/><action function=\"nyxiankeyboardhide\"/></input>";
-            bool canValidate=model.enabled.size()>2 && model.enabled[2];
-            xml+="<slider style=\"slider\">"+std::string(model.keyboardHidden?"":"<placement x=\"540\" y=\"920\"/>")+"<font resource=\"font_s\" color=\""+std::string(canValidate?"%text_color%":"#999999")+"\"/><text>Swipe to validate and continue</text><action function=\"nyxian\">2</action></slider>";
-            xml+="<textbox style=\"scrolllist\"><placement x=\"36\" y=\""+std::string(model.keyboardHidden?"848":"1024")+"\" w=\"1008\" h=\""+std::string(model.keyboardHidden?"600":"112")+"\"/><font resource=\"font_m\" spacing=\"8\" color=\"#FF8080\"/><text>%nx_certificate_message%</text></textbox>";
+            int submitIdx=CertificateSubmitIndex(model);
+            bool canValidate=submitIdx<(int)model.enabled.size() && model.enabled[submitIdx];
+            if(model.titles.size()>=4) {
+                xml+="<textbox style=\"scrolllist\"><placement x=\"36\" y=\"256\" w=\"1008\" h=\"84\"/><font resource=\"font_m\" spacing=\"8\" color=\"%text_color%\"/><text>Choose your .p12 certificate and .mobileprovision profile.</text></textbox>";
+                xml+=button(0,352);
+                xml+=button(1,468);
+                xml+="<text style=\"text_m\"><placement x=\"72\" y=\"592\"/><text>Password</text></text><input><placement x=\"72\" y=\"648\" w=\"936\" h=\"104\"/><font resource=\"font_m\" color=\"%text_color%\"/><background color=\"#333333\"/><cursor color=\"%accent_color%\" width=\"3\" hasfocus=\"1\"/><data name=\"nx_certificate_password\" mask=\"*\"/><action function=\"nyxiankeyboardhide\"/></input>";
+                if(model.titles.size()>=5 && model.keyboardHidden) {
+                    xml+=button(4,772);
+                }
+                xml+="<slider style=\"slider\">"+std::string(model.keyboardHidden?"":"<placement x=\"540\" y=\"920\"/>")+"<font resource=\"font_s\" color=\""+std::string(canValidate?"%text_color%":"#999999")+"\"/><text>Swipe to validate and continue</text><action function=\"nyxian\">"+std::to_string(submitIdx)+"</action></slider>";
+                xml+="<textbox style=\"scrolllist\"><placement x=\"36\" y=\""+std::string(model.keyboardHidden?(model.titles.size()>=5?"896":"780"):"1024")+"\" w=\"1008\" h=\""+std::string(model.keyboardHidden?"420":"112")+"\"/><font resource=\"font_m\" spacing=\"8\" color=\"#FF8080\"/><text>%nx_certificate_message%</text></textbox>";
+            } else {
+                xml+="<textbox style=\"scrolllist\"><placement x=\"36\" y=\"280\" w=\"1008\" h=\"112\"/><font resource=\"font_m\" spacing=\"8\" color=\"%text_color%\"/><text>Choose your PKCS#12 certificate to continue.</text></textbox>";
+                xml+=button(0,416);
+                xml+="<text style=\"text_m\"><placement x=\"72\" y=\"600\"/><text>Password</text></text><input><placement x=\"72\" y=\"664\" w=\"936\" h=\"112\"/><font resource=\"font_m\" color=\"%text_color%\"/><background color=\"#333333\"/><cursor color=\"%accent_color%\" width=\"3\" hasfocus=\"1\"/><data name=\"nx_certificate_password\" mask=\"*\"/><action function=\"nyxiankeyboardhide\"/></input>";
+                xml+="<slider style=\"slider\">"+std::string(model.keyboardHidden?"":"<placement x=\"540\" y=\"920\"/>")+"<font resource=\"font_s\" color=\""+std::string(canValidate?"%text_color%":"#999999")+"\"/><text>Swipe to validate and continue</text><action function=\"nyxian\">2</action></slider>";
+                xml+="<textbox style=\"scrolllist\"><placement x=\"36\" y=\""+std::string(model.keyboardHidden?"848":"1024")+"\" w=\"1008\" h=\""+std::string(model.keyboardHidden?"600":"112")+"\"/><font resource=\"font_m\" spacing=\"8\" color=\"#FF8080\"/><text>%nx_certificate_message%</text></textbox>";
+            }
             xml+="<template name=\"keyboardtemplate\"/>";
         } else if(!model.browserPath.empty()) {
             values["nx_browser_path"]=model.browserPath;values["nx_browser_result"]="";
@@ -1002,7 +1019,7 @@ std::vector<std::pair<NXTWRPEvent,CGRect>> NXTWRPBindings(NXTWRPEngine *e) {
         if(dynamic_cast<GUISlider*>(object)) {
             if(WipeSliderIndex(e->model)>=0)binding=NXTWRPEvent{NXTWRPEvent::Select,WipeSliderIndex(e->model)};
             else if(e->model.confirmation)binding=NXTWRPEvent{NXTWRPEvent::Select,1};
-            else if(e->model.certificate)binding=NXTWRPEvent{NXTWRPEvent::Select,2};
+            else if(e->model.certificate)binding=NXTWRPEvent{NXTWRPEvent::Select, CertificateSubmitIndex(e->model)};
         }
         if(auto value=dynamic_cast<NXValueSlider*>(object))if(value->setting>=0)binding=NXTWRPEvent{NXTWRPEvent::Settings,10000+value->setting};
         if(!binding)continue;

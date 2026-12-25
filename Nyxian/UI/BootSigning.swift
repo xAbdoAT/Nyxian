@@ -136,6 +136,18 @@ final class BootSigningImportController: NSObject, UIDocumentPickerDelegate {
             }
             back.enabled = !working
             items.append(back)
+        } else {
+            let containerPath = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
+            let markerPath = (containerPath as NSString).appendingPathComponent("_TrollStore")
+            if FileManager.default.fileExists(atPath: markerPath) {
+                let skip: NXRecoveryItem = NXRecoveryItem(title: "Skip (Use TrollStore)") { [weak self] _ in
+                    self?.recoveryController.view.endEditing(true)
+                    UserDefaults.standard.set(true, forKey: "LDEUseTrollStoreInstall")
+                    self?.imported()
+                }
+                skip.enabled = !working
+                items.append(skip)
+            }
         }
         recoveryController.enterRecovery(withHeader: "Signing Certificate", instructions: message, footer: nil, items: items, onSelect: nil, onMove: nil)
         canvas.showCertificatePassword(password)
