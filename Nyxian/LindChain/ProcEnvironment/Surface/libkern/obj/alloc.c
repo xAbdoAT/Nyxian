@@ -122,7 +122,7 @@ kvobject_t *kvobject_copy(kvobject_t *kvo)
     kvobject_t *kvo_dup = __kvobject_alloc(kvo->main_handler, kvObjBaseTypeObject);
     if(kvo_dup == NULL)
     {
-        return NULL;
+        goto out_unlock;
     }
     
     /* checking init handler and executing if nonnull */
@@ -148,7 +148,7 @@ kvobject_snapshot_t *kvobject_snapshot(kvobject_t *kvo,
     kvobject_t *kvo_snap = NULL;
     if(!kvo_retain(kvo))
     {
-        goto out_unlock;
+        goto out_fail;
     }
     
     kvo_rdlock(kvo);
@@ -179,6 +179,7 @@ kvobject_snapshot_t *kvobject_snapshot(kvobject_t *kvo,
 out_unlock:
     kvo_unlock(kvo);
     
+out_fail:
     /* release object if applicable */
     if(option == kvObjSnapStatic ||
        option == kvObjSnapConsumeReference)

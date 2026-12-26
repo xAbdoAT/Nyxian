@@ -2111,7 +2111,7 @@ private func isTrollStoreWithoutCert() -> Bool {
 }
 
 private func shouldDownloadInitialROM(mode: Int) -> Bool {
-    if isTrollStoreWithoutCert() { return false }
+    if isTrollStoreAvailableInBootloader() || isTrollStoreWithoutCert() { return false }
     return mode == 0 && NXDeviceHasUniqueID() && initialROMSlotsAreEmpty()
 }
 
@@ -2253,6 +2253,10 @@ func recoveryShowMenu(recoveryController: NXRecoveryViewController) {
     }
     let wipe: NXRecoveryItem = NXRecoveryItem(title: "Wipe") { controller in if let controller { recoveryShowWipe(controller) } }
     let advanced: [NXRecoveryItem] = [
+        NXRecoveryItem(title: "Boot IDE (SuperSlot)") { _ in
+            UserDefaults.standard.set(true, forKey: "NXForceSuperSlotNextBoot")
+            restartSelf()
+        },
         NXRecoveryItem(title: "Flash ROM") { c in
             guard let c, !romIsBusy(c) else { return }
             romImporter.present(from: c) { url in
@@ -2584,6 +2588,8 @@ class BootViewController: UIViewController {
             } else {
                 recovery.clearOperationProgress()
                 recovery.recoveryLogError("No compatible ROM could be downloaded. You can install a ROM manually from recovery or retry on the next normal boot.")
+                UserDefaults.standard.set(true, forKey: "NXForceSuperSlotNextBoot")
+                recovery.recoveryLog("Next boot will fall back to SuperSlot.dylib (IDE).")
                 recovery.finishConsole(selectAction: { controller in
                     guard let controller else { return }
                     controller.exitConsole();recoveryShowMenu(recoveryController: controller)
